@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 
 namespace Singularity.Apps.Help {
 
@@ -118,15 +118,15 @@ namespace Singularity.Apps.Help {
         public async void restore_model (Variant model) throws Error {
         }
 
-        public string window_kind (Gtk.Window w) {
+        public string window_kind (Sit.Window w) {
             return (w is HelpWindow) ? "help" : "";
         }
 
-        public Variant save_window (Gtk.Window w) {
+        public Variant save_window (Sit.Window w) {
             return ((HelpWindow) w).save_migration ();
         }
 
-        public async Gtk.Window? rebuild_window (string kind, Variant data) throws Error {
+        public async Sit.Window? rebuild_window (string kind, Variant data) throws Error {
             if (kind != "help") return null;
             var window = new HelpWindow (this);
             yield window.restore_migration (data);
