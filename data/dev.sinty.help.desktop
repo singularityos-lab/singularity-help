@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=Help
-Comment=Guides for the desktop, your apps and your system
+Comment=Guides for the desktop and apps, and command manuals
 Exec=singularity-help %U
 Icon=dev.sinty.help
 Terminal=false
