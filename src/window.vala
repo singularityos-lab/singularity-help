@@ -225,7 +225,7 @@ namespace Singularity.Apps.Help {
             page.vexpand = true;
             page.app_icon_name = "dev.sinty.help";
             page.title = _("No Help Installed");
-            page.subtitle = _("Guides from your system and apps appear here once they are installed.");
+            page.subtitle = _("No guides installed.");
             if (rows.has_key ("man:")) page.add_action ("text-x-script", _("Command Manuals"), _("The manual of every command-line program"), () => navigate (new Location ("man:", "")));
             page.add_action ("system-search", _("Search Help"), _("Look for a topic or a command"), () => search.grab_focus_entry ());
             column.append (page);
@@ -434,7 +434,7 @@ namespace Singularity.Apps.Help {
                 var status = new StatusPage ();
                 status.icon_name = "system-search";
                 status.title = _("No Help Pages Found");
-                status.description = _("Try other words, or look in the command manuals.");
+                status.description = _("No results. Search the command manuals instead.");
                 var clear_search = new Button.with_label (_("Clear Search"));
                 clear_search.halign = Align.CENTER;
                 clear_search.add_css_class ("pill");
@@ -478,7 +478,7 @@ namespace Singularity.Apps.Help {
             clear ();
             if (what == "") {
                 column.append (label (_("Command Manuals"), "help-title"));
-                column.append (label (_("Every command-line program on the system has a manual. Search for a command or a task in the search field, for example \"copy files\" or \"ls\"."), "help-lead"));
+                column.append (label (_("Search by command or task, for example \"copy files\" or \"ls\"."), "help-lead"));
                 return;
             }
             string name = what;
