@@ -401,7 +401,7 @@ namespace Singularity.Apps.Help {
                     }
                     return list;
                 case BlockKind.IMAGE:
-                    string path = Path.is_absolute (b.markup) ? b.markup : Path.build_filename (page.base_dir, b.markup);
+                    string path = GLib.Path.is_absolute (b.markup) ? b.markup : GLib.Path.build_filename (page.base_dir, b.markup);
                     if (!FileUtils.test (path, FileTest.EXISTS)) return null;
                     var pic = new Picture.for_filename (path);
                     pic.can_shrink = true;
