@@ -169,7 +169,7 @@ fn main(args [String]) i32 {
     i18n.SetLocale("singularity-help", i18n.ProgramLocaleDirectory())
     const options = sinty.NewAppOptions("singularity-help")
     match options.Settle(args) {
-        Some(status): return status
+        Some(status): { return status }
         None: {}
     }
     sinty.RunApp<HelpApp>(appId(), "singularity-help", help.Tr("Help"), true, args, fn(host sinty.AppHost) HelpApp { HelpApp { host = host } })
