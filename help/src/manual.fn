@@ -1,0 +1,453 @@
+package help
+
+import sinty
+import sinty.collections as col
+import sit.gio as gio
+import std.text
+import texts
+
+enum lineStyle {
+    Plain
+    Bold
+    Italic
+}
+
+fn styleCode(style lineStyle) i32 {
+    match style {
+        Plain: 0
+        Bold: 1
+        Italic: 2
+    }
+}
+
+/// A character of a manual line and how it is printed.
+struct manualRune {
+    value String
+    style lineStyle
+}
+
+/// A line of a formatted manual: overstruck characters become bold or italic.
+struct ManLine {
+    Plain String
+    Indent i32
+    Blank bool
+    runes col.Vec<manualRune>
+
+    fn Len(self) i32 { self.runes.Len() }
+
+    /// The character at a column, or an empty text past the end.
+    fn At(self, index i32) String {
+        var found = ""
+        if index < 0 || index >= self.runes.Len() return found
+        self.runes.Visit(index, fn(rune manualRune) void capture(&found) { found = text.Copy(rune.value) })
+        found
+    }
+
+    fn styleAt(self, index i32) i32 {
+        var found = 0
+        self.runes.Visit(index, fn(rune manualRune) void capture(&found) { found = styleCode(rune.style) })
+        found
+    }
+
+    fn endOf(self, to i32) i32 {
+        if to < 0 || to > self.runes.Len() return self.runes.Len()
+        to
+    }
+
+    /// The characters between two columns; a negative end reaches the end of the line.
+    fn Text(self, from i32, to i32) String {
+        const end = self.endOf(to)
+        var out = text.NewBuilder()
+        var index = from
+        while index < end {
+            write(&out, self.At(index))
+            index += 1
+        }
+        chomp(built(&out))
+    }
+
+    /// The same characters as markup.
+    fn Markup(self, from i32, to i32) String {
+        const end = self.endOf(to)
+        var out = text.NewBuilder()
+        var open = 0
+        var index = from
+        while index < end {
+            var style = self.styleAt(index)
+            if self.At(index) == " " {
+                var next = index
+                while next < end && self.At(next) == " " { next += 1 }
+                style = if next < end && self.styleAt(next) == open { open } else { 0 }
+            }
+            if style != open {
+                write(&out, closing(open))
+                write(&out, opening(style))
+                open = style
+            }
+            write(&out, escape(self.At(index)))
+            index += 1
+        }
+        write(&out, closing(open))
+        chomp(built(&out))
+    }
+}
+
+fn opening(style i32) String {
+    if style == 1 return "<b>"
+    if style == 2 return "<i>"
+    ""
+}
+
+fn closing(style i32) String {
+    if style == 1 return "</b>"
+    if style == 2 return "</i>"
+    ""
+}
+
+/// The text without the white space at its end.
+fn chomp(value String) String {
+    var end = text.ByteLen(value)
+    while end > 0 {
+        const code = texts.ByteAt(value, end - 1)
+        if code != 32 && (code < 9 || code > 13) break
+        end -= 1
+    }
+    texts.Slice(value, 0, end)
+}
+
+fn NewManLine(raw String) ManLine {
+    var runes = col.NewVec<manualRune>()
+    var at u64 = 0
+    while at < text.ByteLen(raw) {
+        const rune = texts.RuneAt(raw, at)
+        const value = texts.Slice(raw, at, at + rune.Width)
+        at += rune.Width
+        if rune.Code == 13 continue
+        if rune.Code != 8 {
+            runes.Push(manualRune { value = value style = .Plain })
+            continue
+        }
+        if runes.IsEmpty() continue
+        if at >= text.ByteLen(raw) break
+        const over = texts.RuneAt(raw, at)
+        const next = texts.Slice(raw, at, at + over.Width)
+        at += over.Width
+        runes.Edit(runes.Len() - 1, fn(&last manualRune) void capture(next) {
+            last.style = if last.value == "_" && next != "_" { .Italic } else { .Bold }
+            last.value = text.Copy(next)
+        })
+    }
+    var line = ManLine { Plain = "" Indent = 0 Blank = false runes = runes }
+    line.Plain = line.Text(0, -1)
+    line.Blank = texts.TrimSpace(line.Plain) == ""
+    while line.At(line.Indent) == " " { line.Indent += 1 }
+    line
+}
+
+fn collapse(value String) String {
+    var out = text.Copy(value)
+    while text.Contains(out, "  ") { out = texts.Replace(out, "  ", " ") }
+    out
+}
+
+struct manualReader {
+    page Page
+    group col.Vec<ManLine>
+    section String
+
+    fn markupAt(self, index i32, from i32) String {
+        var found = ""
+        self.group.Visit(index, fn(line ManLine) void capture(from, &found) { found = line.Markup(if from < 0 { line.Indent } else { from }, -1) })
+        found
+    }
+
+    fn indentAt(self, index i32) i32 {
+        var found = 0
+        self.group.Visit(index, fn(line ManLine) void capture(&found) { found = line.Indent })
+        found
+    }
+
+    /// An option and its meaning on one line, as short options are printed.
+    fn shortTerm(self) Option<Block> {
+        if self.group.Len() != 1 return .None
+        var found Option<Block> = .None
+        self.group.Visit(0, fn(line ManLine) void capture(&found) {
+            const tag = texts.TrimSpace(line.Text(7, 12))
+            if line.At(12) != " " || line.At(13) != " " || line.At(14) == " " || line.At(14) == "" return
+            if tag == "" || text.Contains(tag, " ") return
+            var term = NewBlock(.Term, texts.TrimSpace(line.Markup(7, 12)))
+            term.Items.Append(collapse(line.Markup(14, -1)))
+            found = .Some(term)
+        })
+        found
+    }
+
+    fn deeperLine(self, base i32) i32 {
+        var index = 1
+        while index < self.group.Len() {
+            if self.indentAt(index) > base return index
+            index += 1
+        }
+        -1
+    }
+
+    fn lastKind(self) i32 {
+        var found = -1
+        if self.page.Blocks.IsEmpty() return found
+        self.page.Blocks.Visit(self.page.Blocks.Len() - 1, fn(block Block) void capture(&found) { found = kindCode(block.Kind) })
+        found
+    }
+
+    /// Turns the lines gathered so far into a block.
+    fn flush(&self) void {
+        if self.group.IsEmpty() return
+        self.flushGroup()
+        self.group.Clear()
+    }
+
+    fn flushGroup(&self) void {
+        const base = self.indentAt(0)
+        const synopsis = self.section == "SYNOPSIS"
+        if !synopsis && base == 7 {
+            match self.shortTerm() {
+                Some(term): {
+                    self.page.Blocks.Push($term)
+                    return
+                }
+                None: {}
+            }
+            const deeper = self.deeperLine(base)
+            if deeper > 0 {
+                self.flushTerm(deeper)
+                return
+            }
+        }
+        const last = self.lastKind()
+        const at = self.page.Blocks.Len() - 1
+        if !synopsis && base > 7 && last == kindCode(.Term) && self.group.Len() == 1 {
+            const markup = collapse(self.markupAt(0, base))
+            self.page.Blocks.Edit(at, fn(&block Block) void capture(markup) { block.Items.Append(text.Copy(markup)) })
+            return
+        }
+        if !synopsis && base <= 7 {
+            var lines = texts.NewList()
+            var index = 0
+            while index < self.group.Len() {
+                lines.Append(self.markupAt(index, base))
+                index += 1
+            }
+            self.page.Blocks.Push(NewBlock(.Paragraph, collapse(texts.Join(lines, "\n"))))
+            return
+        }
+        var plain = texts.NewList()
+        self.group.Each(fn(index i32, line ManLine) void capture(base, &plain) {
+            discard index
+            const content = line.Text(base, -1)
+            if plain.Len() > 0 || content != "" { plain.Append($content) }
+        })
+        const code = escape(texts.Join(plain, "\n"))
+        if last == kindCode(.Code) {
+            self.page.Blocks.Edit(at, fn(&block Block) void capture(code) { block.Markup = block.Markup + "\n" + code })
+            return
+        }
+        self.page.Blocks.Push(NewBlock(.Code, code))
+    }
+
+    fn flushTerm(&self, deeper i32) void {
+        var names = texts.NewList()
+        var meaning = texts.NewList()
+        var index = 0
+        while index < self.group.Len() {
+            if index < deeper { names.Append(texts.TrimSpace(self.markupAt(index, 7))) }
+            if index >= deeper { meaning.Append(collapse(self.markupAt(index, -1))) }
+            index += 1
+        }
+        var term = NewBlock(.Term, texts.Join(names, "\n"))
+        term.Items.Append(texts.Join(meaning, "\n"))
+        self.page.Blocks.Push($term)
+    }
+
+    /// The NAME section becomes the description of the page.
+    fn liftDescription(&self) void {
+        if self.page.Blocks.Len() < 2 return
+        var heading = ""
+        var line = ""
+        var first = -1
+        var second = -1
+        self.page.Blocks.Visit(0, fn(block Block) void capture(&heading, &first) {
+            heading = text.Copy(block.Markup)
+            first = kindCode(block.Kind)
+        })
+        self.page.Blocks.Visit(1, fn(block Block) void capture(&line, &second) {
+            line = StripMarkup(block.Markup)
+            second = kindCode(block.Kind)
+        })
+        if first != kindCode(.Heading) || second != kindCode(.Paragraph) || heading != "Name" return
+        const dash = indexFrom(line, " - ", 0)
+        if dash > 0 { line = after(line, dash + 3) }
+        self.page.Description = asciiUp(cut(line, 0, 1)) + after(line, 1)
+        discard self.page.Blocks.RemoveAt(1)
+        discard self.page.Blocks.RemoveAt(0)
+    }
+}
+
+fn asciiUp(value String) String { asciiShift(value, 97, 122, false) }
+
+fn asciiDown(value String) String { asciiShift(value, 65, 90, true) }
+
+/// Changes the case of the letters between two codes, leaving everything outside ASCII alone.
+fn asciiShift(value String, low u64, high u64, down bool) String {
+    var out = text.NewBuilder()
+    var at u64 = 0
+    while at < text.ByteLen(value) {
+        const rune = texts.RuneAt(value, at)
+        const letter = rune.Code >= low && rune.Code <= high
+        var shown = texts.Slice(value, at, at + rune.Width)
+        if letter && down { shown = texts.FromCode(rune.Code + 32) }
+        if letter && !down { shown = texts.FromCode(rune.Code - 32) }
+        write(&out, shown)
+        at += rune.Width
+    }
+    built(&out)
+}
+
+/// Reads the formatted output of man into a page.
+fn ParseManual(output String, name String, section String) Page {
+    var page = NewPage()
+    page.Id = "man:" + name
+    page.Title = if section != "" { name + "(" + section + ")" } else { text.Copy(name) }
+    var reader = manualReader { page = page group = col.NewVec<ManLine>() section = "" }
+    var started = false
+    const lines = texts.Split(output, 10)
+    var index = 0
+    while index < lines.Len() {
+        const line = NewManLine(lines.At(index))
+        index += 1
+        if line.Blank {
+            reader.flush()
+            continue
+        }
+        if line.Indent == 0 {
+            reader.flush()
+            if text.Contains(line.Plain, "(") || line.Plain != asciiUp(line.Plain) continue
+            started = true
+            const title = texts.TrimSpace(line.Plain)
+            reader.section = text.Copy(title)
+            reader.page.Blocks.Push(newHeading(2, escape(cut(title, 0, 1) + asciiDown(after(title, 1)))))
+            continue
+        }
+        if !started continue
+        if line.Indent < 7 {
+            reader.flush()
+            reader.page.Blocks.Push(newHeading(3, line.Markup(line.Indent, -1)))
+            continue
+        }
+        reader.group.Push($line)
+    }
+    reader.flush()
+    reader.liftDescription()
+    reader.page.Clone()
+}
+
+/// Runs man and hands over its page, or none when there is no such manual.
+fn LoadManual(name String, section String, $done fn(Option<Page>) void) void {
+    var arguments = col.NewVec<String>()
+    arguments.Push("man")
+    arguments.Push("-P")
+    arguments.Push("cat")
+    if section != "" { arguments.Push(text.Copy(section)) }
+    arguments.Push(text.Copy(name))
+    var environment = sinty.SetEnvironment(sinty.CurrentEnvironment(), "MANWIDTH", "2000")
+    environment = sinty.SetEnvironment(environment, "MAN_KEEP_FORMATTING", "1")
+    environment = sinty.SetEnvironment(environment, "GROFF_NO_SGR", "1")
+    const program = sinty.LaunchSubprocess(arguments, outputOnly(), commandVector(environment)) else {
+        done(.None)
+        return
+    }
+    const wanted = text.Copy(name)
+    const part = text.Copy(section)
+    program.ReadOutput(fn(ok bool, success bool, output String) void capture($done, $wanted, $part) {
+        if !ok || !success || texts.TrimSpace(output) == "" {
+            done(.None)
+            return
+        }
+        done(.Some(ParseManual(output, wanted, part)))
+    })
+}
+
+/// Reads the output of a program and hides its errors.
+fn outputOnly() u32 { 36 }
+
+fn commandVector(list texts.List) col.Vec<String> {
+    var values = col.NewVec<String>()
+    var index = 0
+    while index < list.Len() {
+        values.Push(list.At(index))
+        index += 1
+    }
+    values
+}
+
+/// How far a line of apropos is from the search: the closest names first, those of users before the others.
+fn manualRank(line String, query String) i32 {
+    const open = indexFrom(line, " (", 0)
+    const name = gio.Utf8Casefold(if open > 0 { cut(line, 0, open) } else { text.Copy(line) })
+    var section = ""
+    if open > 0 {
+        const close = indexFrom(line, ")", open)
+        if close > open { section = cut(line, open + 2, close) }
+    }
+    var rank = 3
+    if text.Contains(name, query) { rank = 2 }
+    if text.StartsWith(name, query) { rank = 1 }
+    if name == query { rank = 0 }
+    const user = text.StartsWith(section, "1") || text.StartsWith(section, "8") || text.StartsWith(section, "5")
+    const distance = if user { 0 } else { 1 }
+    rank * 2 + distance
+}
+
+/// The lines of an apropos output in the order they are shown, at most thirty.
+fn RankManuals(output String, query String) texts.List {
+    const wanted = gio.Utf8Casefold(texts.TrimSpace(query))
+    var ranked = col.NewVec<String>()
+    const lines = texts.Split(output, 10)
+    var index = 0
+    while index < lines.Len() {
+        const line = texts.TrimSpace(lines.At(index))
+        if line != "" { ranked.Push($line) }
+        index += 1
+    }
+    ranked.Sort(fn(first String, second String) i32 capture(wanted) {
+        const difference = manualRank(first, wanted) - manualRank(second, wanted)
+        if difference != 0 return difference
+        gio.Utf8Collate(first, second)
+    })
+    var shown = texts.NewList()
+    ranked.Each(fn(at i32, line String) void capture(&shown) { if at < 30 { shown.Append(text.Copy(line)) } })
+    shown
+}
+
+/// Searches the manuals with apropos.
+fn SearchManuals(query String, $done fn(texts.List) void) void {
+    const wanted = texts.TrimSpace(query)
+    if text.ByteLen(wanted) < 2 {
+        done(texts.NewList())
+        return
+    }
+    var arguments = col.NewVec<String>()
+    arguments.Push("apropos")
+    arguments.Push("--")
+    arguments.Push(text.Copy(wanted))
+    const program = sinty.LaunchSubprocess(arguments, outputOnly(), commandVector(sinty.CurrentEnvironment())) else {
+        done(texts.NewList())
+        return
+    }
+    program.ReadOutput(fn(ok bool, success bool, output String) void capture($done, $wanted) {
+        discard success
+        if !ok {
+            done(texts.NewList())
+            return
+        }
+        done(RankManuals(output, wanted))
+    })
+}

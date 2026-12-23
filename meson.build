@@ -1,4 +1,4 @@
-project('singularity-help', ['vala', 'c'],
+project('singularity-help', 'c',
   version: '0.1.0',
   meson_version: '>= 0.59.0'
 )
@@ -7,34 +7,56 @@ i18n = import('i18n')
 add_project_arguments('-DGETTEXT_PACKAGE="singularity-help"', language: 'c')
 subdir('po')
 
-gtk_dep  = dependency('sit-1')
-gee_dep  = dependency('gee-0.8')
-xml_dep  = dependency('libxml-2.0')
-pango_dep = dependency('pango')
-gio_unix_dep = dependency('gio-unix-2.0')
+foundation_binary = get_option('foundation_binary')
 
-libsingularity_dep = dependency('singularity-1.0',
-  fallback: ['libsingularity', 'libsingularity_dep']
-)
+if get_option('legacy_vala')
+  add_languages('vala', native: false)
 
-if not meson.is_subproject() and libsingularity_dep.type_name() == 'internal'
-  libsingularity_vapi_dir = join_paths(meson.project_build_root(), 'subprojects', 'libsingularity')
-  add_project_arguments(['--vapidir=' + libsingularity_vapi_dir], language: 'vala')
+  gtk_dep  = dependency('sit-1')
+  gee_dep  = dependency('gee-0.8')
+  xml_dep  = dependency('libxml-2.0')
+  pango_dep = dependency('pango')
+  gio_unix_dep = dependency('gio-unix-2.0')
+
+  libsingularity_dep = dependency('singularity-1.0',
+    fallback: ['libsingularity', 'libsingularity_dep']
+  )
+
+  if not meson.is_subproject() and libsingularity_dep.type_name() == 'internal'
+    libsingularity_vapi_dir = join_paths(meson.project_build_root(), 'subprojects', 'libsingularity')
+    add_project_arguments(['--vapidir=' + libsingularity_vapi_dir], language: 'vala')
+  endif
+
+  core = files('legacy/src/document.vala', 'legacy/src/mallard.vala', 'legacy/src/library.vala')
+
+  executable('singularity-help',
+    core + files('legacy/src/window.vala', 'legacy/src/search.vala', 'legacy/src/agent_intents.vala', 'legacy/src/app.vala'),
+    dependencies: [gtk_dep, gee_dep, xml_dep, gio_unix_dep, libsingularity_dep],
+    install: true
+  )
+
+  help_test = executable('help-test',
+    core + files('legacy/tests/help_test.vala'),
+    dependencies: [gee_dep, xml_dep, pango_dep, gio_unix_dep],
+  )
+  test('help', help_test, env: ['HELP_FIXTURES=' + meson.current_source_dir() / 'help' / 'tests' / 'fixtures', 'HELP_GUIDE=' + meson.current_source_dir() / 'guide'])
+elif foundation_binary == ''
+  foundationc = find_program('foundationc')
+  custom_target('singularity-help',
+    output: 'singularity-help',
+    command: [foundationc, 'build', meson.current_source_dir() / 'singularity-help', '-o', '@OUTPUT@'],
+    build_always_stale: true,
+    build_by_default: true,
+    install: true,
+    install_dir: get_option('bindir')
+  )
+else
+  install_data(foundation_binary,
+    rename: 'singularity-help',
+    install_mode: 'rwxr-xr-x',
+    install_dir: get_option('bindir')
+  )
 endif
-
-core = files('src/document.vala', 'src/mallard.vala', 'src/library.vala')
-
-executable('singularity-help',
-  core + files('src/window.vala', 'src/search.vala', 'src/agent_intents.vala', 'src/app.vala'),
-  dependencies: [gtk_dep, gee_dep, xml_dep, gio_unix_dep, libsingularity_dep],
-  install: true
-)
-
-help_test = executable('help-test',
-  core + files('tests/help_test.vala'),
-  dependencies: [gee_dep, xml_dep, pango_dep, gio_unix_dep],
-)
-test('help', help_test, env: ['HELP_FIXTURES=' + meson.current_source_dir() / 'tests' / 'fixtures', 'HELP_GUIDE=' + meson.current_source_dir() / 'guide'])
 
 install_subdir('guide/C',
   install_dir: get_option('datadir') / 'singularity' / 'help'

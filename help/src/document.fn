@@ -1,0 +1,509 @@
+package help
+
+import sinty.collections as col
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+/// What a block of a page is.
+enum BlockKind {
+    Heading
+    Paragraph
+    Bullets
+    Steps
+    Code
+    Note
+    Warning
+    Links
+    Image
+    Rule
+    Term
+}
+
+fn SameKind(first BlockKind, second BlockKind) bool { kindCode(first) == kindCode(second) }
+
+fn kindCode(kind BlockKind) i32 {
+    match kind {
+        Heading: 0
+        Paragraph: 1
+        Bullets: 2
+        Steps: 3
+        Code: 4
+        Note: 5
+        Warning: 6
+        Links: 7
+        Image: 8
+        Rule: 9
+        Term: 10
+    }
+}
+
+/// A row that leads to another page.
+struct Link implements col.Cloner<Link> {
+    Title String
+    Description String
+    Target String
+
+    fn Clone(self) Link { NewLink(self.Title, self.Description, self.Target) }
+}
+
+fn NewLink(title String, description String, target String) Link {
+    Link { Title = text.Copy(title) Description = text.Copy(description) Target = text.Copy(target) }
+}
+
+/// A part of a page with its text as markup.
+struct Block implements col.Cloner<Block> {
+    Kind BlockKind
+    Level i32
+    Markup String
+    Items texts.List
+    Links col.Vec<Link>
+
+    fn Clone(self) Block {
+        Block {
+            Kind = self.Kind Level = self.Level Markup = text.Copy(self.Markup) Items = self.Items.Copy()
+            Links = col.CloneVec(self.Links)
+        }
+    }
+}
+
+fn NewBlock(kind BlockKind, markup String) Block {
+    Block { Kind = kind Level = 1 Markup = text.Copy(markup) Items = texts.NewList() Links = col.NewVec<Link>() }
+}
+
+fn newHeading(level i32, markup String) Block {
+    var block = NewBlock(.Heading, markup)
+    block.Level = level
+    block
+}
+
+/// A help page.
+struct Page {
+    Id String
+    Title String
+    Description String
+    BaseDir String
+    Blocks col.Vec<Block>
+
+    fn Clone(self) Page {
+        Page {
+            Id = text.Copy(self.Id) Title = text.Copy(self.Title) Description = text.Copy(self.Description) BaseDir = text.Copy(self.BaseDir)
+            Blocks = col.CloneVec(self.Blocks)
+        }
+    }
+
+    /// The words of the page without markup.
+    fn PlainText(self) String {
+        var words = texts.NewList()
+        words.Append(text.Copy(self.Title))
+        self.Blocks.Each(fn(index i32, block Block) void capture(&words) {
+            discard index
+            words.Append(StripMarkup(block.Markup))
+            var at = 0
+            while at < block.Items.Len() {
+                words.Append(StripMarkup(block.Items.At(at)))
+                at += 1
+            }
+        })
+        texts.Join(words, " ")
+    }
+}
+
+fn NewPage() Page {
+    Page { Id = "" Title = "" Description = "" BaseDir = "" Blocks = col.NewVec<Block>() }
+}
+
+/// The text of a markup, or the markup itself when it is not valid.
+fn StripMarkup(source String) String {
+    const parsed = sit.ParseMarkup(source, false)
+    if parsed.Error != 0 return text.Copy(source)
+    text.Copy(parsed.Text)
+}
+
+fn escape(value String) String { gio.MarkupEscapeText(value) }
+
+/// The offset of part in value from a byte on, or minus one.
+fn indexFrom(value String, part String, from i64) i64 {
+    const start = u64.From(from) else { return -1 }
+    if start > text.ByteLen(value) return -1
+    const rest = text.Slice(value, start, text.ByteLen(value)) else { return -1 }
+    const at = text.Find(rest, part) else { return -1 }
+    const place = i64.From(at) else { return -1 }
+    place + from
+}
+
+fn lastIndexOf(value String, part String) i64 {
+    var found i64 = -1
+    var from i64 = 0
+    while true {
+        const at = indexFrom(value, part, from)
+        if at < 0 return found
+        found = at
+        from = at + 1
+    }
+    found
+}
+
+/// The bytes of value between two offsets.
+fn cut(value String, from i64, to i64) String {
+    const start = u64.From(from) else { return "" }
+    const end = u64.From(to) else { return "" }
+    if start > end return ""
+    texts.Slice(value, start, end)
+}
+
+fn byteSize(value String) i64 {
+    const size = i64.From(text.ByteLen(value)) else { return 0 }
+    size
+}
+
+fn after(value String, from i64) String { cut(value, from, byteSize(value)) }
+
+fn byteAt(value String, index i64) u64 {
+    const at = u64.From(index) else { return 0 }
+    if at >= text.ByteLen(value) return 0
+    texts.ByteAt(value, at)
+}
+
+fn settingsLabels() [26]String {
+    [
+        "Network", "Sharing", "Apps", "Autostart", "Privacy", "Users", "Online Accounts", "Displays", "Region & Language", "Date & Time",
+        "Desktop", "Sound", "Notifications", "Wellbeing", "Bluetooth", "Connected Devices", "Printers", "Keyboard", "Graphics Tablet",
+        "Accessibility", "Plugins", "Power", "Performance", "Updates", "System", "Developer"
+    ]
+}
+
+fn settingsPages() [26]String {
+    [
+        "network", "sharing", "apps", "autostart", "privacy", "users", "accounts", "displays", "region", "datetime", "desktop", "sound",
+        "notifications", "wellbeing", "bluetooth", "connected-devices", "printers", "keyboard", "tablet", "accessibility", "plugins",
+        "power", "performance", "updates", "system", "developer"
+    ]
+}
+
+fn splitText(value String, separator String) texts.List {
+    var parts = texts.NewList()
+    var rest = text.Copy(value)
+    while true {
+        const at = indexFrom(rest, separator, 0)
+        if at < 0 break
+        parts.Append(cut(rest, 0, at))
+        rest = after(rest, at + byteSize(separator))
+    }
+    parts.Append($rest)
+    parts
+}
+
+/// The page of Settings a path such as "Settings > Network" names.
+fn SettingsPageFor(value String) Option<String> {
+    if !text.StartsWith(value, "Settings > ") return .None
+    const path = splitText(after(value, 11), " > ")
+    const label = texts.TrimSpace(path.At(0))
+    var row = ""
+    if path.Len() > 1 { row = "#" + texts.TrimSpace(path.At(1)) }
+    const labels = settingsLabels()
+    const pages = settingsPages()
+    var index usize = 0
+    while index < 26 {
+        if labels[index] == label return .Some(pages[index] + row)
+        index += 1
+    }
+    .None
+}
+
+struct inlinePiece {
+    markup String
+    next i64
+}
+
+fn codePiece(value String, at i64) Option<inlinePiece> {
+    const end = indexFrom(value, "`", at + 1)
+    if end <= at return .None
+    .Some(inlinePiece { markup = "<tt>" + escape(cut(value, at + 1, end)) + "</tt>" next = end + 1 })
+}
+
+fn strongPiece(value String, at i64) Option<inlinePiece> {
+    const end = indexFrom(value, "**", at + 2)
+    if end <= at return .None
+    const strong = cut(value, at + 2, end)
+    const bold = "<b>" + Inline(strong) + "</b>"
+    match SettingsPageFor(strong) {
+        Some(page): .Some(inlinePiece { markup = "<a href=\"settings:" + escape(page) + "\">" + bold + "</a>" next = end + 2 })
+        None: .Some(inlinePiece { markup = bold next = end + 2 })
+    }
+}
+
+fn emphasisPiece(value String, at i64, mark String) Option<inlinePiece> {
+    const end = indexFrom(value, mark, at + 1)
+    if end <= at + 1 return .None
+    .Some(inlinePiece { markup = "<i>" + Inline(cut(value, at + 1, end)) + "</i>" next = end + 1 })
+}
+
+fn linkPiece(value String, at i64) Option<inlinePiece> {
+    const close = indexFrom(value, "](", at)
+    if close <= at return .None
+    const end = indexFrom(value, ")", close + 2)
+    if end <= close return .None
+    const label = cut(value, at + 1, close)
+    const target = cut(value, close + 2, end)
+    .Some(inlinePiece { markup = "<a href=\"" + escape(target) + "\">" + Inline(label) + "</a>" next = end + 1 })
+}
+
+fn keyPiece(value String, at i64) Option<inlinePiece> {
+    const end = indexFrom(value, ">", at)
+    if end <= at || !text.StartsWith(cut(value, at + 1, end), "kbd") return .None
+    const close = indexFrom(value, "</kbd>", end)
+    if close <= end return .None
+    const key = escape(cut(value, end + 1, close))
+    .Some(inlinePiece { markup = "<span font_family=\"monospace\" weight=\"bold\">" + key + "</span>" next = close + 6 })
+}
+
+fn pieceAt(value String, at i64) Option<inlinePiece> {
+    const code = byteAt(value, at)
+    const following = byteAt(value, at + 1)
+    if code == 96 return codePiece(value, at)
+    if code == 42 && following == 42 {
+        match strongPiece(value, at) {
+            Some(piece): { return .Some(piece) }
+            None: {}
+        }
+    }
+    if (code == 42 || code == 95) && following != 0 && following != 32 {
+        return emphasisPiece(value, at, if code == 42 { "*" } else { "_" })
+    }
+    if code == 91 return linkPiece(value, at)
+    if code == 60 return keyPiece(value, at)
+    .None
+}
+
+/// Turns the inline marks of a line into markup.
+fn Inline(value String) String {
+    var out = text.NewBuilder()
+    var at i64 = 0
+    const size = byteSize(value)
+    while at < size {
+        match pieceAt(value, at) {
+            Some(piece): {
+                write(&out, piece.markup)
+                at = piece.next
+                continue
+            }
+            None: {}
+        }
+        const offset = u64.From(at) else { break }
+        const rune = texts.RuneAt(value, offset)
+        const width = i64.From(rune.Width) else { 1 }
+        write(&out, escape(cut(value, at, at + width)))
+        at += width
+    }
+    built(&out)
+}
+
+fn write(&out text.Builder, value String) void {
+    const written = out.Write(value) else { return }
+    discard written
+}
+
+fn built(&out text.Builder) String {
+    const done = out.Finish() else { return "" }
+    done
+}
+
+struct markdownReader {
+    page Page
+    lines texts.List
+    at i32
+    paragraph String
+    list texts.List
+    listKind BlockKind
+    links Option<Block>
+
+    fn line(self, index i32) String { texts.TrimSpace(self.lines.At(index)) }
+
+    fn readHeader(&self) void {
+        if self.lines.Len() == 0 || self.line(0) != "---" return
+        self.at = 1
+        while self.at < self.lines.Len() && self.line(self.at) != "---" {
+            const line = self.lines.At(self.at)
+            const colon = indexFrom(line, ":", 0)
+            if colon > 0 {
+                const key = texts.TrimSpace(cut(line, 0, colon))
+                const value = texts.TrimSpace(after(line, colon + 1))
+                if key == "title" { self.page.Title = text.Copy(value) }
+                if key == "description" { self.page.Description = text.Copy(value) }
+            }
+            self.at += 1
+        }
+        self.at += 1
+    }
+
+    fn endParagraph(&self) void {
+        if self.paragraph == "" return
+        const words = replace self.paragraph with ""
+        self.page.Blocks.Push(NewBlock(.Paragraph, Inline(texts.TrimSpace(words))))
+    }
+
+    fn endList(&self) void {
+        if self.list.Len() == 0 return
+        var block = NewBlock(self.listKind, "")
+        block.Items = replace self.list with texts.NewList()
+        self.page.Blocks.Push($block)
+    }
+
+    fn endLinks(&self) void {
+        const links = replace self.links with .None else { return }
+        self.page.Blocks.Push($links)
+    }
+
+    fn readHeading(&self, line String) void {
+        var level = 0
+        while byteAt(line, i64.From(level)) == 35 { level += 1 }
+        const title = texts.TrimSpace(after(line, i64.From(level)))
+        if level == 1 && self.page.Title == "" {
+            self.page.Title = text.Copy(title)
+            return
+        }
+        self.page.Blocks.Push(newHeading(level, Inline(title)))
+    }
+
+    fn readCode(&self) void {
+        var code = texts.NewList()
+        self.at += 1
+        while self.at < self.lines.Len() && !text.StartsWith(self.line(self.at), "```") {
+            const line = self.lines.At(self.at)
+            if code.Len() > 0 || line != "" { code.Append($line) }
+            self.at += 1
+        }
+        self.page.Blocks.Push(NewBlock(.Code, escape(texts.Join(code, "\n"))))
+    }
+
+    fn readNote(&self) void {
+        var words = texts.NewList()
+        var kind BlockKind = .Note
+        while self.at < self.lines.Len() && text.StartsWith(self.line(self.at), ">") {
+            const line = texts.TrimSpace(after(self.line(self.at), 1))
+            self.at += 1
+            if text.StartsWith(line, "[!WARNING]") || text.StartsWith(line, "[!CAUTION]") {
+                kind = .Warning
+                continue
+            }
+            if text.StartsWith(line, "[!") || line == "" continue
+            words.Append($line)
+        }
+        self.at -= 1
+        self.page.Blocks.Push(NewBlock(kind, Inline(texts.Join(words, " "))))
+    }
+
+    fn readImage(&self, line String) void {
+        const close = indexFrom(line, "](", 0)
+        const end = lastIndexOf(line, ")")
+        if close <= 0 || end <= close return
+        var image = NewBlock(.Image, cut(line, close + 2, end))
+        image.Items.Append(cut(line, 2, close))
+        self.page.Blocks.Push($image)
+    }
+
+    fn readLink(&self, line String) void {
+        const item = after(line, 2)
+        const close = indexFrom(item, "](", 0)
+        var label = cut(item, 1, close)
+        const target = cut(item, close + 2, byteSize(item) - 1)
+        const dash = indexFrom(label, " -- ", 0)
+        var description = ""
+        if dash > 0 {
+            description = after(label, dash + 4)
+            label = cut(label, 0, dash)
+        }
+        var links = match replace self.links with .None {
+            Some(open): open
+            None: NewBlock(.Links, "")
+        }
+        links.Links.Push(NewLink(label, description, target))
+        self.links = .Some(links)
+    }
+
+    fn readItem(&self, line String) void {
+        const numbered = isNumbered(line)
+        const kind BlockKind = if numbered { .Steps } else { .Bullets }
+        if self.list.Len() > 0 && !SameKind(kind, self.listKind) { self.endList() }
+        self.listKind = kind
+        const content = if numbered { texts.TrimSpace(after(line, indexFrom(line, ".", 0) + 1)) } else { after(line, 2) }
+        self.list.Append(Inline(content))
+    }
+
+    fn step(&self) void {
+        const line = self.line(self.at)
+        const listed = text.StartsWith(line, "- ") || text.StartsWith(line, "* ") || isNumbered(line)
+        const linked = listed && (text.StartsWith(line, "- [") || text.StartsWith(line, "* [")) && text.EndsWith(line, ")") && isLinkOnly(after(line, 2))
+        const heading = text.StartsWith(line, "#")
+        const code = text.StartsWith(line, "```")
+        const quoted = text.StartsWith(line, ">")
+        const image = text.StartsWith(line, "![")
+        const rule = line == "---"
+        if line == "" || heading || code || quoted || listed || rule || image { self.endParagraph() }
+        if !listed { self.endList() }
+        if !linked { self.endLinks() }
+        if heading {
+            self.readHeading(line)
+            return
+        }
+        if code {
+            self.readCode()
+            return
+        }
+        if quoted {
+            self.readNote()
+            return
+        }
+        if rule {
+            self.page.Blocks.Push(NewBlock(.Rule, ""))
+            return
+        }
+        if image {
+            self.readImage(line)
+            return
+        }
+        if linked {
+            self.readLink(line)
+            return
+        }
+        if listed {
+            self.readItem(line)
+            return
+        }
+        if line == "" return
+        if self.paragraph != "" { self.paragraph = self.paragraph + " " }
+        self.paragraph = self.paragraph + line
+    }
+}
+
+/// Reads a guide page written in Markdown.
+fn ParseMarkdown(source String, id String, baseDir String) Page {
+    var page = NewPage()
+    page.Id = text.Copy(id)
+    page.BaseDir = text.Copy(baseDir)
+    var reader = markdownReader {
+        page = page lines = texts.Split(source, 10) at = 0 paragraph = "" list = texts.NewList() listKind = .Bullets links = .None
+    }
+    reader.readHeader()
+    while reader.at < reader.lines.Len() {
+        reader.step()
+        reader.at += 1
+    }
+    reader.endParagraph()
+    reader.endList()
+    reader.endLinks()
+    reader.page.Clone()
+}
+
+fn isNumbered(line String) bool {
+    var digits i64 = 0
+    while byteAt(line, digits) >= 48 && byteAt(line, digits) <= 57 { digits += 1 }
+    digits > 0 && byteAt(line, digits) == 46 && byteAt(line, digits + 1) == 32
+}
+
+fn isLinkOnly(item String) bool {
+    const at = indexFrom(item, "](", 0)
+    text.StartsWith(item, "[") && at > 0 && text.EndsWith(item, ")") && at == lastIndexOf(item, "](")
+}

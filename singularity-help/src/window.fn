@@ -1,0 +1,803 @@
+package main
+
+import gvariant
+import help
+import sinty
+import sinty.collections as col
+import sinty.i18n
+import sit
+import sit.gio as gio
+import std.format
+import std.io
+import std.text
+import texts
+
+/// A place in the history: a page of a book, or a search.
+struct Location implements col.Cloner<Location> {
+    Book String
+    Page String
+    Query String
+
+    fn Clone(self) Location { NewLocation(self.Book, self.Page, self.Query) }
+}
+
+fn NewLocation(book String, page String, query String) Location {
+    Location { Book = text.Copy(book) Page = text.Copy(page) Query = text.Copy(query) }
+}
+
+/// The parts of a window the code updates.
+struct HelpWindow {
+    window sinty.AppWindow
+    key String
+    sidebar sinty.AppSidebar
+    scroll sit.ScrolledWindow
+    column sit.Box
+    back sit.Button
+    forward sit.Button
+    search sinty.SearchBubble
+
+    fn handle(self) HelpWindow {
+        HelpWindow {
+            window = self.window key = text.Copy(self.key) sidebar = self.sidebar scroll = self.scroll column = self.column
+            back = self.back forward = self.forward search = self.search
+        }
+    }
+
+    fn alive(self) bool { windowExists(self.key) }
+
+    fn hasRow(self, id String) bool {
+        var found = false
+        editWindow(self.key, fn(&record windowRecord) void capture(id, &found) { found = record.rows.Has(id) })
+        found
+    }
+
+    fn position(self) i32 {
+        var found = -1
+        editWindow(self.key, fn(&record windowRecord) void capture(&found) { found = record.position })
+        found
+    }
+
+    fn historyLen(self) i32 {
+        var found = 0
+        editWindow(self.key, fn(&record windowRecord) void capture(&found) { found = record.history.Len() })
+        found
+    }
+
+    /// The book of the page on screen.
+    fn book(self) Option<help.Book> {
+        var found Option<help.Book> = .None
+        editWindow(self.key, fn(&record windowRecord) void capture(&found) { found = record.library.Find(record.book) })
+        found
+    }
+
+    fn goHome(self) void {
+        var first = ""
+        editWindow(self.key, fn(&record windowRecord) void capture(&first) {
+            first = firstBook(record.library.Guides)
+            if first == "" { first = firstBook(record.library.Apps) }
+        })
+        if first == "" {
+            self.showEmpty()
+            return
+        }
+        self.navigate(NewLocation(first, "", ""))
+    }
+
+    /// Looks a text up in the help.
+    fn SearchFor(self, value String) void {
+        if texts.TrimSpace(value) != "" { self.navigate(NewLocation("", "", value)) }
+    }
+
+    /// Opens a help: or man: address.
+    fn OpenUri(self, uri String) void {
+        if text.StartsWith(uri, "help:") {
+            const rest = after(uri, 5)
+            const slash = text.Find(rest, "/") else {
+                self.navigate(NewLocation(rest, "", ""))
+                return
+            }
+            self.navigate(NewLocation(texts.Slice(rest, 0, slash), after(rest, slash + 1), ""))
+            return
+        }
+        if text.StartsWith(uri, "man:") { self.navigate(NewLocation("man:", after(uri, 4), "")) }
+    }
+
+    fn navigate(self, $place Location) void {
+        editWindow(self.key, fn(&record windowRecord) void capture(place) {
+            record.history.Truncate(record.position + 1)
+            var searching = false
+            if place.Query != "" && record.position >= 0 {
+                record.history.Visit(record.position, fn(last Location) void capture(&searching) { searching = last.Query != "" })
+            }
+            if searching {
+                record.history.Put(record.position, $place.Clone())
+                return
+            }
+            record.history.Push(place.Clone())
+            record.position = record.history.Len() - 1
+        })
+        self.show(place)
+    }
+
+    fn placeAt(self, index i32) Option<Location> {
+        var found Option<Location> = .None
+        editWindow(self.key, fn(&record windowRecord) void capture(index, &found) {
+            if index < 0 || index >= record.history.Len() return
+            record.history.Visit(index, fn(place Location) void capture(&found) { found = .Some(place.Clone()) })
+        })
+        found
+    }
+
+    fn go(self, delta i32) void {
+        const target = self.position() + delta
+        const place = self.placeAt(target) else { return }
+        editWindow(self.key, fn(&record windowRecord) void capture(target) { record.position = target })
+        self.show(place)
+    }
+
+    /// What the window needs to be rebuilt on another device.
+    fn SaveMigration(self) sinty.Variant {
+        var trail = sinty.NewVariantBuilder("a(sss)")
+        const count = self.historyLen()
+        var index = 0
+        while index < count {
+            const place = self.placeAt(index) else { break }
+            trail.Add(sinty.VariantTuple3(sinty.VariantText(place.Book), sinty.VariantText(place.Page), sinty.VariantText(place.Query)))
+            index += 1
+        }
+        var data = sinty.NewVariantBuilder("a{sv}")
+        data.AddEntry("history", trail.End())
+        data.AddEntry("position", sinty.VariantInt32(self.position()))
+        data.AddEntry("search", sinty.VariantText(self.search.Text()))
+        data.End()
+    }
+
+    /// Puts back what SaveMigration kept.
+    fn RestoreMigration(self, data sinty.Variant) void {
+        match data.Lookup("search") {
+            Some(value): {
+                if value.Is("s") {
+                    const typed = value.Text()
+                    editWindow(self.key, fn(&record windowRecord) void capture(typed) { record.typed = text.Copy(typed) })
+                }
+            }
+            None: {}
+        }
+        const trail = data.Lookup("history") else { return }
+        const at = data.Lookup("position") else { return }
+        if !trail.Is("a(sss)") || !at.Is("i") || trail.Len() == 0 return
+        var places = col.NewVec<Location>()
+        var index = 0
+        while index < trail.Len() {
+            const entry = trail.At(index)
+            places.Push(NewLocation(entry.At(0).Text(), entry.At(1).Text(), entry.At(2).Text()))
+            index += 1
+        }
+        var position = at.Int32()
+        if position > places.Len() - 1 { position = places.Len() - 1 }
+        if position < 0 { position = 0 }
+        editWindow(self.key, fn(&record windowRecord) void capture(places, position) {
+            record.history = col.CloneVec<Location>(places)
+            record.position = position
+        })
+        const place = self.placeAt(position) else { return }
+        self.show(place)
+    }
+
+    fn syncNavigation(self) void {
+        const position = self.position()
+        const last = self.historyLen() - 1
+        self.back.SetSensitive(position > 0)
+        self.forward.SetSensitive(position < last)
+        self.window.EnableCommand("back", position > 0)
+        self.window.EnableCommand("forward", position < last)
+    }
+
+    fn clear(self) void {
+        while true {
+            const child = self.column.GetFirstChild() else { break }
+            self.column.Remove(child)
+        }
+        self.scroll.GetVadjustment().SetValue(0.0)
+        editWindow(self.key, fn(&record windowRecord) void { record.serial += 1 })
+    }
+
+    fn show(self, place Location) void {
+        self.syncNavigation()
+        editWindow(self.key, fn(&record windowRecord) void capture(place) {
+            record.rows.Each(fn(id String, row sinty.SidebarRow) void capture(place) { row.SetActive(place.Query == "" && id == place.Book) })
+        })
+        if place.Query != "" {
+            self.showSearch(place.Query)
+            return
+        }
+        if place.Book == "man:" {
+            self.showManual(place.Page)
+            return
+        }
+        var found Option<help.Page> = .None
+        editWindow(self.key, fn(&record windowRecord) void capture(place, &found) {
+            record.book = text.Copy(place.Book)
+            found = record.library.Page(place.Book, place.Page)
+        })
+        const page = found else {
+            self.showMissing()
+            return
+        }
+        const book = self.book() else {
+            self.showMissing()
+            return
+        }
+        self.render(page, if place.Page != "" && place.Page != book.Start { text.Copy(book.Title) } else { "" })
+    }
+
+    fn showMissing(self) void {
+        const target = self.handle()
+        self.showMessage(
+            i18n.Tr("Page Not Found"),
+            i18n.Tr("This help topic is not installed."),
+            "dialog-warning",
+            i18n.Tr("Go to Start"),
+            fn() void capture($target) { target.goHome() }
+        )
+    }
+
+    fn showEmpty(self) void {
+        self.clear()
+        const page = sinty.NewWelcomePage("dev.sinty.help", i18n.Tr("No Help Installed"), i18n.Tr("No guides installed."))
+        page.SetSection(true)
+        page.SetEmbedded(true)
+        page.Root.SetVexpand(true)
+        if self.hasRow("man:") {
+            const target = self.handle()
+            page.AddAction("text-x-script", i18n.Tr("Command Manuals"), i18n.Tr("The manual of every command-line program"), fn() void capture($target) {
+                target.navigate(NewLocation("man:", "", ""))
+            })
+        }
+        const search = self.search
+        page.AddAction("system-search", i18n.Tr("Search Help"), i18n.Tr("Look for a topic or a command"), fn() void capture(search) {
+            search.GrabFocusEntry()
+        })
+        self.column.Append(page.Root)
+    }
+
+    fn showMessage(self, title String, description String, icon String, chosen String, $callback fn() void) void {
+        self.clear()
+        const status = sinty.NewStatusPage(icon, title, description)
+        status.Root.SetVexpand(true)
+        status.SetChild(.Some(pillButton(chosen, $callback).AsWidget()))
+        self.column.Append(status.Root)
+    }
+
+    fn label(self, markup String, style String) sit.Label {
+        const made = sit.NewLabel(markup)
+        made.SetUseMarkup(true)
+        made.SetWrap(true)
+        made.SetWrapMode(.WordChar)
+        made.SetXalign(0.0)
+        made.SetMaxWidthChars(72)
+        made.SetSelectable(true)
+        made.SetCanFocus(false)
+        made.AddCssClass(style)
+        const target = self.handle()
+        discard made.OnActivateLink(fn(uri String) bool capture($target) {
+            target.follow(uri)
+            true
+        })
+        made
+    }
+
+    fn follow(self, uri String) void {
+        if text.StartsWith(uri, "http://") || text.StartsWith(uri, "https://") || text.StartsWith(uri, "mailto:") {
+            sit.NewUriLauncher(uri).LaunchAsync(.Some(self.window.Window), .None, fn(launcher sit.UriLauncher, $result sit.UriLaunchResult) void {
+                discard launcher.LaunchFinish($result)
+            })
+            return
+        }
+        if text.StartsWith(uri, "settings:") {
+            openSettings(after(uri, 9))
+            return
+        }
+        if text.StartsWith(uri, "help:") || text.StartsWith(uri, "man:") {
+            self.OpenUri(uri)
+            return
+        }
+        const target = if text.StartsWith(uri, "page:") { after(uri, 5) } else { text.Copy(uri) }
+        if text.StartsWith(target, "#") return
+        const book = self.book() else { return }
+        self.navigate(NewLocation(book.Id, target, ""))
+    }
+
+    fn render(self, page help.Page, crumb String) void {
+        self.clear()
+        if crumb != "" {
+            const button = sit.NewButtonWithLabel(crumb)
+            button.AddCssClass("flat")
+            button.AddCssClass("help-crumb")
+            button.SetHalign(.Start)
+            const target = self.handle()
+            discard button.OnClicked(fn() void capture($target) {
+                const book = target.book() else { return }
+                target.navigate(NewLocation(book.Id, "", ""))
+            })
+            self.column.Append(button)
+        }
+        self.column.Append(self.label(gio.MarkupEscapeText(page.Title), "help-title"))
+        if page.Description != "" { self.column.Append(self.label(gio.MarkupEscapeText(page.Description), "help-lead")) }
+        const base = text.Copy(page.BaseDir)
+        page.Blocks.Each(fn(index i32, block help.Block) void capture(self, base) {
+            discard index
+            match self.block(block, base) {
+                Some(widget): { self.column.Append(widget) }
+                None: {}
+            }
+        })
+    }
+
+    fn block(self, block help.Block, base String) Option<sit.WidgetRef> {
+        match block.Kind {
+            Heading: .Some(self.label(block.Markup, if block.Level <= 2 { "help-h2" } else { "help-h3" }).AsWidget())
+            Paragraph: .Some(self.label(block.Markup, "help-text").AsWidget())
+            Bullets: .Some(self.listBlock(block, false).AsWidget())
+            Steps: .Some(self.listBlock(block, true).AsWidget())
+            Code: .Some(self.codeBlock(block).AsWidget())
+            Note: .Some(self.noteBlock(block, false).AsWidget())
+            Warning: .Some(self.noteBlock(block, true).AsWidget())
+            Links: .Some(self.linksBlock(block).AsWidget())
+            Image: imageBlock(block, base)
+            Rule: .Some(sit.NewSeparator(.Horizontal).AsWidget())
+            Term: .Some(self.termBlock(block).AsWidget())
+        }
+    }
+
+    fn listBlock(self, block help.Block, steps bool) sit.Box {
+        const box = sit.NewBox(.Vertical, 8)
+        var index = 0
+        while index < block.Items.Len() {
+            const row = sit.NewBox(.Horizontal, 12)
+            const slot = sit.NewBox(.Horizontal, 0)
+            slot.SetSizeRequest(24, -1)
+            slot.SetHexpand(false)
+            slot.Append(if steps { stepMark(index + 1) } else { bulletMark() })
+            row.Append(slot)
+            const words = self.label(block.Items.At(index), "help-text")
+            words.SetHexpand(true)
+            row.Append(words)
+            box.Append(row)
+            index += 1
+        }
+        box
+    }
+
+    fn codeBlock(self, block help.Block) sit.ScrolledWindow {
+        const code = self.label(block.Markup, "help-code")
+        code.SetWrap(false)
+        const scroll = sit.NewScrolledWindow()
+        scroll.SetPolicy(.Automatic, .Never)
+        scroll.SetPropagateNaturalHeight(true)
+        scroll.SetChild(code)
+        scroll.AddCssClass("help-code-box")
+        scroll
+    }
+
+    fn noteBlock(self, block help.Block, warning bool) sit.Box {
+        const note = sit.NewBox(.Horizontal, 12)
+        note.AddCssClass(if warning { "help-warning" } else { "help-note" })
+        const icon = sit.NewImageFromIconName(if warning { "dialog-warning-symbolic" } else { "dialog-information-symbolic" })
+        icon.SetValign(.Start)
+        note.Append(icon)
+        const words = self.label(block.Markup, "help-text")
+        words.SetHexpand(true)
+        note.Append(words)
+        note
+    }
+
+    fn linksBlock(self, block help.Block) sit.Box {
+        const list = sit.NewBox(.Vertical, 0)
+        list.AddCssClass("help-links")
+        list.SetOverflow(.Hidden)
+        block.Links.Each(fn(index i32, link help.Link) void capture(self, list) {
+            discard index
+            list.Append(self.linkRow(link))
+        })
+        list
+    }
+
+    fn linkRow(self, link help.Link) sit.Button {
+        const button = sit.NewButton()
+        button.AddCssClass("flat")
+        button.AddCssClass("help-link-row")
+        const inner = sit.NewBox(.Horizontal, 12)
+        const words = sit.NewBox(.Vertical, 2)
+        words.SetHexpand(true)
+        const title = sit.NewLabel(link.Title)
+        title.SetXalign(0.0)
+        title.SetWrap(true)
+        title.AddCssClass("help-link-title")
+        words.Append(title)
+        if link.Description != "" {
+            const detail = sit.NewLabel(link.Description)
+            detail.SetXalign(0.0)
+            detail.SetWrap(true)
+            detail.AddCssClass("dim-label")
+            detail.AddCssClass("caption")
+            words.Append(detail)
+        }
+        inner.Append(words)
+        const arrow = sit.NewImageFromIconName("go-next-symbolic")
+        arrow.AddCssClass("dim-label")
+        inner.Append(arrow)
+        button.SetChild(inner)
+        const target = self.handle()
+        const address = text.Copy(link.Target)
+        discard button.OnClicked(fn() void capture($target, $address) { target.follow(address) })
+        button
+    }
+
+    fn termBlock(self, block help.Block) sit.Box {
+        const term = sit.NewBox(.Vertical, 4)
+        term.AddCssClass("help-term")
+        term.Append(self.label(block.Markup, "help-term-name"))
+        var index = 0
+        while index < block.Items.Len() {
+            const meaning = self.label(block.Items.At(index), "help-text")
+            meaning.SetMarginStart(24)
+            term.Append(meaning)
+            index += 1
+        }
+        term
+    }
+
+    fn showSearch(self, query String) void {
+        self.clear()
+        var hits = col.NewVec<help.Hit>()
+        editWindow(self.key, fn(&record windowRecord) void capture(query, &hits) {
+            hits = record.library.Search(query)
+            if !hits.IsEmpty() return
+            var terms = texts.NewList()
+            terms.Append(text.Copy(query))
+            hits = record.library.SearchTerms(terms)
+        })
+        if hits.IsEmpty() { self.showNoResults() }
+        if !hits.IsEmpty() {
+            const title = i18n.Fill1(i18n.Tr("Results for \"%s\""), texts.TrimSpace(query))
+            self.column.Append(self.label(gio.MarkupEscapeText(title), "help-title"))
+            var block = help.NewBlock(.Links, "")
+            hits.Each(fn(index i32, hit help.Hit) void capture(&block) {
+                if index >= 40 return
+                const snippet = if hit.Snippet != "" { " · " + hit.Snippet } else { "" }
+                const description = hit.BookTitle + snippet
+                block.Links.Push(help.NewLink(hit.Title, description, "help:" + hit.BookId + "/" + hit.Page))
+            })
+            self.column.Append(self.linksBlock(block))
+        }
+        if gio.FindProgramInPath("apropos") != "" { self.findManuals(query) }
+    }
+
+    fn showNoResults(self) void {
+        const status = sinty.NewStatusPage("system-search", i18n.Tr("No Help Pages Found"), i18n.Tr("No results. Search the command manuals instead."))
+        const target = self.handle()
+        const clear = pillButton(i18n.Tr("Clear Search"), fn() void capture($target) {
+            target.search.Clear()
+            if target.position() > 0 { target.go(-1) }
+        })
+        status.SetChild(.Some(clear.AsWidget()))
+        self.column.Append(status.Root)
+    }
+
+    fn findManuals(self, query String) void {
+        var serial = 0
+        editWindow(self.key, fn(&record windowRecord) void capture(&serial) {
+            record.serial += 1
+            serial = record.serial
+        })
+        const target = self.handle()
+        help.SearchManuals(query, fn(found texts.List) void capture($target, serial) {
+            var current = -1
+            editWindow(target.key, fn(&record windowRecord) void capture(&current) { current = record.serial })
+            if serial != current || found.Len() == 0 return
+            target.column.Append(target.label(i18n.Tr("Command Manuals"), "help-h2"))
+            var block = help.NewBlock(.Links, "")
+            var index = 0
+            while index < found.Len() {
+                block.Links.Push(manualLink(found.At(index)))
+                index += 1
+            }
+            target.column.Append(target.linksBlock(block))
+        })
+    }
+
+    fn showManual(self, what String) void {
+        self.clear()
+        if what == "" {
+            self.column.Append(self.label(i18n.Tr("Command Manuals"), "help-title"))
+            self.column.Append(self.label(i18n.Tr("Search by command or task, for example \"copy files\" or \"ls\"."), "help-lead"))
+            return
+        }
+        var name = text.Copy(what)
+        var section = ""
+        match text.Find(what, "(") {
+            Some(open): {
+                if open > 0 && text.EndsWith(what, ")") {
+                    name = texts.Slice(what, 0, open)
+                    section = texts.Slice(what, open + 1, text.ByteLen(what) - 1)
+                }
+            }
+            None: {}
+        }
+        const target = self.handle()
+        const wanted = text.Copy(name)
+        help.LoadManual(name, section, fn(found Option<help.Page>) void capture($target, $wanted) {
+            if !target.alive() return
+            match found {
+                Some(page): { target.render(page, "") }
+                None: { target.showNoManual(wanted) }
+            }
+        })
+    }
+
+    fn showNoManual(self, name String) void {
+        const target = self.handle()
+        self.showMessage(
+            i18n.Tr("No Manual"),
+            i18n.Fill1(i18n.Tr("There is no manual for \"%s\"."), name),
+            "dialog-warning",
+            i18n.Tr("All Command Manuals"),
+            fn() void capture($target) { target.navigate(NewLocation("man:", "", "")) }
+        )
+    }
+}
+
+struct windowRecord {
+    window Option<HelpWindow>
+    library help.Library
+    rows col.Map<sinty.SidebarRow>
+    history col.Vec<Location>
+    position i32
+    book String
+    typed String
+    serial i32
+    timer u32
+}
+
+@threadlocal
+var windows col.Map<windowRecord> = col.NewMap<windowRecord>()
+
+fn windowKey(window sit.Window) String {
+    const id = window.Id()
+    format.U32(id.Slot) + ":" + format.U32(id.Generation)
+}
+
+fn editWindow(key String, change fn(&windowRecord) void) void {
+    windows.Edit(fn(&all col.Map<windowRecord>) void capture(key, change) { discard all.Edit(key, change) })
+}
+
+fn windowExists(key String) bool {
+    windows.With(fn(all col.Map<windowRecord>) bool capture(key) { all.Has(key) })
+}
+
+fn windowFor(key String) Option<HelpWindow> {
+    var found Option<HelpWindow> = .None
+    editWindow(key, fn(&record windowRecord) void capture(&found) { found = handleOf(record.window) })
+    found
+}
+
+fn handleOf(window Option<HelpWindow>) Option<HelpWindow> {
+    match window {
+        Some(shown): .Some(shown.handle())
+        None: .None
+    }
+}
+
+/// The Help window behind a window of the application, if it is one.
+fn FindHelpWindow(window sit.Window) Option<HelpWindow> { windowFor(windowKey(window)) }
+
+fn firstBook(books col.Vec<help.Book>) String {
+    var id = ""
+    if books.Len() > 0 { books.Visit(0, fn(book help.Book) void capture(&id) { id = text.Copy(book.Id) }) }
+    id
+}
+
+fn after(value String, from u64) String { texts.Slice(value, from, text.ByteLen(value)) }
+
+fn pillButton(label String, $clicked fn() void) sit.Button {
+    const button = sit.NewButtonWithLabel(label)
+    button.AddCssClass("pill")
+    button.AddCssClass("suggested-action")
+    button.SetHalign(.Center)
+    discard button.OnClicked($clicked)
+    button
+}
+
+fn placeMark(mark sit.Widget) sit.WidgetRef {
+    mark.SetValign(.Start)
+    mark.SetHalign(.Center)
+    mark.SetHexpand(true)
+    mark.AsWidget()
+}
+
+fn stepMark(number i32) sit.WidgetRef {
+    const mark = sit.NewLabel(format.I32(number))
+    mark.AddCssClass("help-step")
+    placeMark(mark)
+}
+
+fn bulletMark() sit.WidgetRef {
+    const dot = sit.NewBox(.Horizontal, 0)
+    dot.SetSizeRequest(6, 6)
+    dot.AddCssClass("help-bullet")
+    placeMark(dot)
+}
+
+fn imageBlock(block help.Block, base String) Option<sit.WidgetRef> {
+    const file = if gio.PathIsAbsolute(block.Markup) { text.Copy(block.Markup) } else { gio.BuildFilename(base, block.Markup) }
+    if !gio.FileTest(file, gio.FileTestExists()) return .None
+    const picture = sit.NewPictureForFilename(file)
+    picture.SetCanShrink(true)
+    picture.SetContentFit(.Contain)
+    picture.SetHalign(.Start)
+    picture.AddCssClass("help-image")
+    if block.Items.Len() > 0 && block.Items.At(0) != "" { picture.SetAlternativeText(block.Items.At(0)) }
+    .Some(picture.AsWidget())
+}
+
+fn manualLink(line String) help.Link {
+    var head = text.Copy(line)
+    var description = ""
+    match text.Find(line, " - ") {
+        Some(dash): {
+            if dash > 0 {
+                head = texts.TrimSpace(texts.Slice(line, 0, dash))
+                description = texts.TrimSpace(after(line, dash + 3))
+            }
+        }
+        None: {}
+    }
+    help.NewLink(head, description, "man:" + texts.Replace(head, " ", ""))
+}
+
+fn openSettings(page String) void {
+    const bus = sinty.SessionBus() else {
+        discard io.WriteStderrText("Help: could not open Settings > " + page + ": no session bus\n")
+        return
+    }
+    const wanted = text.Copy(page)
+    bus.Call(
+        "dev.sinty.desktop",
+        "/dev/sinty/Shell",
+        "dev.sinty.Shell",
+        "OpenSettings",
+        sinty.VariantTuple1(sinty.VariantText(page)),
+        5000,
+        fn(reply Option<sinty.Variant>, message String) void capture($wanted) {
+            if reply.IsNone() { discard io.WriteStderrText("Help: could not open Settings > " + wanted + ": " + message + "\n") }
+        }
+    )
+}
+
+/// Builds a window of Help on its first page.
+fn NewHelpWindow(host sinty.AppHost) HelpWindow {
+    const app = host.NewWindow(i18n.Tr("Help"), 1060, 760)
+    const key = windowKey(app.Window)
+    windows.Edit(fn(&all col.Map<windowRecord>) void capture(key) {
+        all.Set(key, windowRecord {
+            window = .None library = help.NewLibrary() rows = col.NewMap<sinty.SidebarRow>() history = col.NewVec<Location>() position = -1
+            book = "" typed = "" serial = 0 timer = 0
+        })
+    })
+    const sidebar = sinty.NewAppSidebar(240)
+    app.SetSidebar(sidebar.Root)
+    app.SetSidebarVisible(true)
+    const goingBack = text.Copy(key)
+    const goingOn = text.Copy(key)
+    const typing = text.Copy(key)
+    const back = app.AddBubbleIcon("go-previous-symbolic", i18n.Tr("Back"), fn() void capture($goingBack) { step(goingBack, -1) })
+    const forward = app.AddBubbleIcon("go-next-symbolic", i18n.Tr("Forward"), fn() void capture($goingOn) { step(goingOn, 1) })
+    const search = app.AddBubbleSearch(i18n.Tr("Search Help"), fn(value String) void capture($typing) { typed(typing, value) })
+    const scroll = sit.NewScrolledWindow()
+    scroll.SetPolicy(.Never, .Automatic)
+    scroll.AddCssClass("help-view")
+    const column = sit.NewBox(.Vertical, 14)
+    column.AddCssClass("help-page")
+    scroll.SetChild(sinty.NewClamp(column, 680))
+    app.SetContent(scroll)
+    const made = HelpWindow {
+        window = app key = text.Copy(key) sidebar = sidebar scroll = scroll column = column back = back forward = forward search = search
+    }
+    editWindow(key, fn(&record windowRecord) void capture(made) {
+        record.window = .Some(made.handle())
+        record.library = help.ScanLibrary()
+    })
+    const closed = text.Copy(key)
+    discard app.Window.OnDestroy(fn() void capture($closed) {
+        editWindow(closed, fn(&record windowRecord) void { if record.timer != 0 { discard sit.RemoveSource(record.timer) } })
+        windows.Edit(fn(&all col.Map<windowRecord>) void capture(closed) { discard all.Remove(closed) })
+    })
+    addCommands(made)
+    buildSidebar(made)
+    made.goHome()
+    made
+}
+
+fn step(key String, delta i32) void {
+    const window = windowFor(key) else { return }
+    window.go(delta)
+}
+
+fn typed(key String, value String) void {
+    var changed = false
+    editWindow(key, fn(&record windowRecord) void capture(value, &changed) {
+        if text.Equal(record.typed, value) return
+        changed = true
+        record.typed = text.Copy(value)
+        if record.timer != 0 { discard sit.RemoveSource(record.timer) }
+        record.timer = 0
+    })
+    if !changed return
+    const words = text.Copy(value)
+    const waiting = text.Copy(key)
+    const timer = sit.AddTimeout(sit.PriorityDefault(), 250, fn() bool capture($waiting, $words) {
+        editWindow(waiting, fn(&record windowRecord) void { record.timer = 0 })
+        const window = windowFor(waiting) else { return false }
+        window.SearchFor(words)
+        false
+    })
+    editWindow(key, fn(&record windowRecord) void capture(timer) { record.timer = timer })
+}
+
+fn addCommand(window HelpWindow, name String, $handler fn(HelpWindow) void) void {
+    const target = window.handle()
+    window.window.AddCommand(name, fn() void capture($target, $handler) { handler(target) })
+}
+
+fn addCommands(window HelpWindow) void {
+    addCommand(window, "close", fn(target HelpWindow) void { target.window.Window.Close() })
+    addCommand(window, "find", fn(target HelpWindow) void { target.search.GrabFocusEntry() })
+    addCommand(window, "back", fn(target HelpWindow) void { target.go(-1) })
+    addCommand(window, "forward", fn(target HelpWindow) void { target.go(1) })
+    addCommand(window, "home", fn(target HelpWindow) void { target.goHome() })
+    addCommand(window, "manuals", fn(target HelpWindow) void { target.navigate(NewLocation("man:", "", "")) })
+    const group = window.window.ApplicationWindow() else { return }
+    const sidebar = sit.NewSimpleActionStateful("sidebar", .None, gvariant.Bool(true))
+    const target = window.handle()
+    discard sidebar.OnActivate(fn(parameter Option<gvariant.Variant>) void capture($target) {
+        discard parameter
+        target.window.SetSidebarVisible(!target.window.SidebarVisible())
+        const command = target.window.Command("sidebar") else { return }
+        command.SetState(gvariant.Bool(target.window.SidebarVisible()))
+    })
+    group.AddAction(sidebar)
+}
+
+fn buildSidebar(window HelpWindow) void {
+    var guides = col.NewVec<help.Book>()
+    var apps = col.NewVec<help.Book>()
+    editWindow(window.key, fn(&record windowRecord) void capture(&guides, &apps) {
+        guides = col.CloneVec<help.Book>(record.library.Guides)
+        apps = col.CloneVec<help.Book>(record.library.Apps)
+    })
+    addBooks(window, i18n.Tr("Guides"), guides)
+    addBooks(window, i18n.Tr("Apps"), apps)
+    if gio.FindProgramInPath("man") == "" return
+    window.sidebar.Content.Append(sinty.NewSidebarSectionLabel(i18n.Tr("Reference")))
+    addRow(window, "man:", sinty.NewSidebarRow("utilities-terminal-symbolic", i18n.Tr("Command Manuals")))
+}
+
+fn addBooks(window HelpWindow, title String, books col.Vec<help.Book>) void {
+    if books.IsEmpty() return
+    window.sidebar.Content.Append(sinty.NewSidebarSectionLabel(title))
+    books.Each(fn(index i32, book help.Book) void capture(window) {
+        discard index
+        const row = sinty.NewSidebarRow(book.Icon, book.Title)
+        row.Button.SetTooltipText(if book.Description != "" { text.Copy(book.Description) } else { text.Copy(book.Title) })
+        addRow(window, book.Id, row)
+    })
+}
+
+fn addRow(window HelpWindow, id String, row sinty.SidebarRow) void {
+    const target = window.handle()
+    const place = text.Copy(id)
+    discard row.Button.OnClicked(fn() void capture($target, $place) { target.navigate(NewLocation(place, "", "")) })
+    editWindow(window.key, fn(&record windowRecord) void capture(id, row) { record.rows.Set(id, row) })
+    window.sidebar.Content.Append(row.Button)
+}

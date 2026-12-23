@@ -1,0 +1,176 @@
+package main
+
+import help
+import sinty
+import sinty.collections as col
+import std.text
+import texts
+
+struct shelf {
+    library Option<help.Library>
+}
+
+@threadlocal
+var installed shelf = shelf { library = .None }
+
+fn withLibrary<T>(use fn(&help.Library) T) T {
+    installed.Edit(fn(&held shelf) T capture(use) {
+        var library = match replace held.library with .None {
+            Some(known): known
+            None: help.ScanLibrary()
+        }
+        const result = use(&library)
+        held.library = .Some(library)
+        result
+    })
+}
+
+fn argument(call sinty.AgentCall, key String) String {
+    var arguments = sinty.AgentArguments(call)
+    texts.TrimSpace(sinty.AgentText(&arguments, key))
+}
+
+/// The book and the page an intent names; the text is what went wrong.
+fn splitPage(id String) Result<Location, String> {
+    const clean = if text.StartsWith(id, "help:") { after(id, 5) } else { text.Copy(id) }
+    var name = text.Copy(clean)
+    var page = ""
+    match text.Find(clean, "/") {
+        Some(slash): {
+            name = texts.Slice(clean, 0, slash)
+            page = after(clean, slash + 1)
+        }
+        None: {}
+    }
+    const found = withLibrary<Option<help.Book>>(fn(&library help.Library) Option<help.Book> capture(name) { library.Find(name) })
+    const book = found else { return .Err("no help book " + name + "; see help_books") }
+    .Ok(NewLocation(book.Id, if page == "" { text.Copy(book.Start) } else { text.Copy(page) }, book.Title))
+}
+
+fn bookEntry(book help.Book) String {
+    var entry = "{\"id\":" + texts.JSONText(book.Id) + ",\"title\":" + texts.JSONText(book.Title)
+    if book.Description != "" { entry = entry + ",\"description\":" + texts.JSONText(book.Description) }
+    entry + "}"
+}
+
+fn bookList(books col.Vec<help.Book>) String {
+    var entries = texts.NewList()
+    books.Each(fn(index i32, book help.Book) void capture(&entries) {
+        discard index
+        entries.Append(bookEntry(book))
+    })
+    "[" + texts.Join(entries, ",") + "]"
+}
+
+fn answerBooks(call sinty.AgentCall) void {
+    sinty.ReplyIntent(call, withLibrary<String>(fn(&library help.Library) String {
+        "{\"guides\":" + bookList(library.Guides) + ",\"apps\":" + bookList(library.Apps) + "}"
+    }))
+}
+
+fn answerFind(call sinty.AgentCall) void {
+    const query = argument(call, "query")
+    if query == "" {
+        sinty.FailIntent(call, .InvalidArgument, "give what to look for")
+        return
+    }
+    var arguments = sinty.AgentArguments(call)
+    const limit = i32.From(sinty.AgentNumber(&arguments, "limit", 8, 1, 30)) else { 8 }
+    const hits = withLibrary<col.Vec<help.Hit>>(fn(&library help.Library) col.Vec<help.Hit> capture(query) { library.Search(query) })
+    var seen = texts.NewList()
+    var entries = texts.NewList()
+    hits.Each(fn(index i32, hit help.Hit) void capture(limit, &seen, &entries) {
+        discard index
+        const id = hit.BookId + "/" + hit.Page
+        if entries.Len() >= limit || seen.Contains(id) return
+        var entry = "{\"page\":" + texts.JSONText(id) + ",\"title\":" + texts.JSONText(if hit.Title != "" { text.Copy(hit.Title) } else { text.Copy(hit.BookTitle) }) +
+            ",\"book\":" + texts.JSONText(hit.BookTitle)
+        if hit.Snippet != "" { entry = entry + ",\"snippet\":" + texts.JSONText(hit.Snippet) }
+        seen.Append($id)
+        entries.Append(entry + "}")
+    })
+    sinty.ReplyIntent(call, "[" + texts.Join(entries, ",") + "]")
+}
+
+fn readPage(place Location) Option<help.Page> {
+    withLibrary<Option<help.Page>>(fn(&library help.Library) Option<help.Page> capture(place) { library.Page(place.Book, place.Page) })
+}
+
+fn linkTarget(target String, book String) String {
+    if text.StartsWith(target, "help:") return after(target, 5)
+    if text.Contains(target, ":") || text.Contains(target, "/") return text.Copy(target)
+    book + "/" + target
+}
+
+fn answerRead(call sinty.AgentCall) void {
+    const place = splitPage(argument(call, "page")) else problem {
+        sinty.FailIntent(call, .NotFound, problem)
+        return
+    }
+    const page = readPage(place) else {
+        sinty.FailIntent(call, .NotFound, "no page " + place.Page + " in " + place.Query)
+        return
+    }
+    var body = page.PlainText()
+    const short = help.FirstRunes(body, 20000)
+    if text.ByteLen(short) < text.ByteLen(body) { body = short + "..." }
+    var seen = texts.NewList()
+    var links = texts.NewList()
+    page.Blocks.Each(fn(index i32, block help.Block) void capture(place, &seen, &links) {
+        discard index
+        block.Links.Each(fn(at i32, link help.Link) void capture(place, &seen, &links) {
+            discard at
+            if seen.Contains(link.Target) return
+            seen.Append(text.Copy(link.Target))
+            links.Append("{\"title\":" + texts.JSONText(link.Title) + ",\"target\":" + texts.JSONText(linkTarget(link.Target, place.Book)) + "}")
+        })
+    })
+    sinty.ReplyIntent(call, "{\"page\":" + texts.JSONText(place.Book + "/" + place.Page) + ",\"title\":" + texts.JSONText(page.Title) +
+        ",\"text\":" + texts.JSONText(body) + ",\"links\":[" + texts.Join(links, ",") + "]}")
+}
+
+fn answerShow(host sinty.AppHost, call sinty.AgentCall) void {
+    const place = splitPage(argument(call, "page")) else problem {
+        sinty.FailIntent(call, .NotFound, problem)
+        return
+    }
+    if readPage(place).IsNone() {
+        sinty.FailIntent(call, .NotFound, "no page " + place.Page + " in " + place.Query)
+        return
+    }
+    const id = place.Book + "/" + place.Page
+    ShowUri(host, "help:" + id)
+    sinty.ReplyIntent(call, "{\"shown\":" + texts.JSONText(id) + ",\"undo\":\"close the Help window\"}")
+}
+
+/// Adds what Help can do when it is asked by the desktop.
+fn InstallIntents(host sinty.AppHost) void {
+    host.AddIntent(
+        "help_books",
+        "The help guides and the app manuals installed on this computer.",
+        "{\"type\":\"object\",\"properties\":{}}",
+        .Read,
+        fn(call sinty.AgentCall) void { answerBooks(call) }
+    )
+    host.AddIntent(
+        "help_search",
+        "Search the installed help for how to do something. Each hit has a page id for help_read.",
+        "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\"}},\"required\":[\"query\"]}",
+        .Read,
+        fn(call sinty.AgentCall) void { answerFind(call) }
+    )
+    host.AddIntent(
+        "help_read",
+        "The text of one help page, with the pages it links to.",
+        "{\"type\":\"object\",\"properties\":{\"page\":{\"type\":\"string\",\"description\":\"book/page from help_search, or a book id for its first page\"}},\"required\":[\"page\"]}",
+        .Read,
+        fn(call sinty.AgentCall) void { answerRead(call) }
+    )
+    host.AddIntent(
+        "help_show",
+        "Open a help page in the Help window so the person can follow along.",
+        "{\"type\":\"object\",\"properties\":{\"page\":{\"type\":\"string\"}},\"required\":[\"page\"]}",
+        .Undoable,
+        fn(call sinty.AgentCall) void capture(host) { answerShow(host, call) }
+    )
+}

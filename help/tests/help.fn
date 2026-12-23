@@ -1,0 +1,223 @@
+package help
+
+import sinty.collections as col
+import sit
+import std.text
+import texts
+
+fn listOf(values [String]) texts.List {
+    var list = texts.NewList()
+    var index usize = 0
+    while index < len(values) {
+        list.Append(text.Copy(values[index]))
+        index += 1
+    }
+    list
+}
+
+fn fixtures() texts.List { listOf(["tests/fixtures/user", "tests/fixtures/sys"]) }
+
+fn blockAt(page Page, index i32) Block {
+    var found = NewBlock(.Rule, "missing")
+    if index >= page.Blocks.Len() return found
+    page.Blocks.Visit(index, fn(block Block) void capture(&found) { found = block.Clone() })
+    found
+}
+
+fn linkAt(block Block, index i32) Link {
+    var found = NewLink("", "", "")
+    if index >= block.Links.Len() return found
+    block.Links.Visit(index, fn(link Link) void capture(&found) { found = link.Clone() })
+    found
+}
+
+fn hitAt(hits col.Vec<Hit>, index i32) Hit {
+    var found = newHit("", "", "", "", "", 0)
+    if index >= hits.Len() return found
+    hits.Visit(index, fn(hit Hit) void capture(&found) { found = hit.Clone() })
+    found
+}
+
+fn bookAt(books col.Vec<Book>, index i32) Book {
+    var found = NewBook("", .Guide, "")
+    if index >= books.Len() return found
+    books.Visit(index, fn(book Book) void capture(&found) { found = book.Clone() })
+    found
+}
+
+fn hasKind(page Page, kind BlockKind) bool {
+    var found = false
+    page.Blocks.Each(fn(index i32, block Block) void capture(kind, &found) {
+        discard index
+        if SameKind(block.Kind, kind) { found = true }
+    })
+    found
+}
+
+test "markdown becomes blocks" {
+    const source = "---\ntitle: T\ndescription: D\n---\n\nSome *em* and **strong** [link](other) text.\n\n- [A -- first](a)\n- [B](b)\n\n1. one\n2. two\n\n- plain item\n\n> note line\n\n```\ncode <x>\n```\n"
+    const page = ParseMarkdown(source, "p", "/tmp")
+    expect(page.Title == "T")
+    expect(page.Description == "D")
+    const first = blockAt(page, 0)
+    expect(SameKind(first.Kind, .Paragraph))
+    expect(text.Contains(first.Markup, "<i>em</i>"))
+    expect(text.Contains(first.Markup, "<b>strong</b>"))
+    expect(text.Contains(first.Markup, "<a href=\"other\">"))
+    const links = blockAt(page, 1)
+    expect(SameKind(links.Kind, .Links))
+    expect(links.Links.Len() == 2)
+    expect(linkAt(links, 0).Description == "first")
+    expect(linkAt(links, 0).Title == "A")
+    expect(SameKind(blockAt(page, 2).Kind, .Steps))
+    expect(blockAt(page, 2).Items.Len() == 2)
+    expect(SameKind(blockAt(page, 3).Kind, .Bullets))
+    expect(SameKind(blockAt(page, 4).Kind, .Note))
+    expect(SameKind(blockAt(page, 5).Kind, .Code))
+    expect(blockAt(page, 5).Markup == "code &lt;x&gt;")
+}
+
+test "paths of settings become links" {
+    expect(pageFor("Settings > Network") == "network")
+    expect(pageFor("Settings > Keyboard > Touchpad Gestures") == "keyboard#Touchpad Gestures")
+    expect(SettingsPageFor("Settings > Nowhere").IsNone())
+    expect(text.Contains(Inline("in **Settings > Region & Language > Formats**"), "<a href=\"settings:region#Formats\">"))
+}
+
+test "books are found by language and folder" {
+    var library = ScanLibraryIn(fixtures(), listOf(["C"]))
+    expect(library.Guides.Len() == 2)
+    expect(bookAt(library.Guides, 0).Id == "extra")
+    expect(bookAt(library.Guides, 1).Title == "Distro Guide")
+    expect(library.Apps.Len() == 1)
+    expect(bookAt(library.Apps, 0).Title == "Demo App")
+    var italian = ScanLibraryIn(fixtures(), listOf(["it", "C"]))
+    const book = italian.Find("distro") else { panic("no book") }
+    expect(book.Title == "Guida della distro")
+    const fallback = italian.Page("distro", "updates") else { panic("no fallback") }
+    expect(fallback.Title == "Updating")
+    var opened = book.Clone()
+    expect(opened.PageIds().Contains("updates"))
+    const updates = library.Page("distro", "updates.md") else { panic("no page") }
+    expect(updates.Title == "Updating")
+    expect(hasKind(updates, .Warning))
+    expect(hasKind(updates, .Code))
+    expect(hasKind(updates, .Steps))
+}
+
+test "mallard pages are read" {
+    var library = ScanLibraryIn(listOf(["tests/fixtures/sys"]), listOf(["C"]))
+    const first = library.Page("demo", "") else { panic("no index") }
+    var links = NewBlock(.Rule, "")
+    first.Blocks.Each(fn(index i32, block Block) void capture(&links) {
+        discard index
+        if SameKind(block.Kind, .Links) { links = block.Clone() }
+    })
+    expect(links.Links.Len() == 2)
+    expect(linkAt(links, 0).Title == "Save Your Work")
+    const open = library.Page("demo", "open") else { panic("no page") }
+    expect(open.Description == "Open a file from disk.")
+    expect(text.Contains(blockAt(open, 0).Markup, "weight=\"bold\">Ctrl</span>+<span"))
+    expect(text.Contains(blockAt(open, 0).Markup, "href=\"page:save\""))
+    expect(SameKind(blockAt(open, 1).Kind, .Steps))
+    expect(blockAt(open, 1).Items.Len() == 2)
+    expect(SameKind(blockAt(open, 2).Kind, .Warning))
+}
+
+test "searches rank pages" {
+    var library = ScanLibraryIn(fixtures(), listOf(["C"]))
+    expect(hitAt(library.Search("updat"), 0).Page == "updates")
+    expect(hitAt(library.Search("save your"), 0).Title == "Save Your Work")
+    const words = Keywords(listOf(["Wi-Fi", "not", "connecting"]))
+    expect(words.Len() == 2)
+    expect(words.At(1) == "connect")
+    expect(hitAt(library.SearchTerms(listOf(["how", "to", "save", "work"])), 0).Title == "Save Your Work")
+    expect(library.SearchTerms(listOf(["the", "not"])).Len() == 0)
+}
+
+test "manuals become pages" {
+    const back = texts.FromCode(8)
+    const raw = "LS(1)        User Commands        LS(1)\n\nNAME\n       ls - list directory contents\n\nDESCRIPTION\n       List  the  FILEs.\n\n       " +
+        "-" + back + "-a" + back + "a, --all\n              do not ignore entries starting with .\n\n       -c     sort by ctime\n\n" +
+        "   Sizes\n       Use _" + back + "S_" + back + "I_" + back + "Z_" + back + "E here.\n"
+    const page = ParseManual(raw, "ls", "1")
+    expect(page.Title == "ls(1)")
+    expect(page.Description == "List directory contents")
+    expect(SameKind(blockAt(page, 0).Kind, .Heading))
+    expect(blockAt(page, 0).Markup == "Description")
+    expect(SameKind(blockAt(page, 1).Kind, .Paragraph))
+    expect(blockAt(page, 1).Markup == "List the FILEs.")
+    expect(SameKind(blockAt(page, 2).Kind, .Term))
+    expect(blockAt(page, 2).Markup == "<b>-a</b>, --all")
+    expect(SameKind(blockAt(page, 3).Kind, .Term))
+    expect(blockAt(page, 3).Markup == "-c")
+    expect(blockAt(page, 3).Items.At(0) == "sort by ctime")
+    expect(SameKind(blockAt(page, 4).Kind, .Heading))
+    expect(blockAt(page, 4).Level == 3)
+    expect(blockAt(page, 5).Markup == "Use <i>SIZE</i> here.")
+}
+
+test "close names come first among the manuals" {
+    const found = RankManuals("lsattr (1) - list attributes\nfalse (1) - fail\nls (3) - other\nls (1) - list\n", "ls")
+    expect(found.At(0) == "ls (1) - list")
+    expect(found.At(1) == "ls (3) - other")
+    expect(found.At(2) == "lsattr (1) - list attributes")
+}
+
+/// The markup without the tags of its links.
+fn withoutLinks(markup String) String {
+    var out = texts.Replace(markup, "</a>", "")
+    while true {
+        const at = indexFrom(out, "<a ", 0)
+        if at < 0 return out
+        const end = indexFrom(out, ">", at)
+        if end < 0 return out
+        out = cut(out, 0, at) + after(out, end + 1)
+    }
+    out
+}
+
+fn isValidMarkup(markup String) bool { sit.ParseMarkup(withoutLinks(markup), false).Error == 0 }
+
+test "the shipped guide is complete" {
+    expect(ScanLibraryIn(listOf(["tests/fixtures/none"]), listOf(["C"])).Guides.Len() == 0)
+    var book = NewBook("singularity", .Guide, "../guide/C/singularity")
+    const ids = book.PageIds()
+    expect(ids.Len() > 0)
+    var at = 0
+    while at < ids.Len() {
+        const page = book.Page(ids.At(at)) else { panic("unreadable page") }
+        at += 1
+        expect(page.Title != "")
+        var targets = texts.NewList()
+        var valid = true
+        page.Blocks.Each(fn(index i32, block Block) void capture(&targets, &valid) {
+            discard index
+            if !isValidMarkup(block.Markup) { valid = false }
+            block.Links.Each(fn(position i32, link Link) void capture(&targets) {
+                discard position
+                targets.Append(text.Copy(link.Target))
+            })
+            var item = 0
+            while item < block.Items.Len() {
+                if !isValidMarkup(block.Items.At(item)) { valid = false }
+                item += 1
+            }
+        })
+        expect(valid)
+        var target = 0
+        while target < targets.Len() {
+            expect(book.Page(targets.At(target)).IsSome())
+            target += 1
+        }
+    }
+    var shipped = NewLibrary()
+    shipped.Guides.Push($book)
+    expect(hitAt(shipped.SearchTerms(listOf(["wifi", "not", "connecting"])), 0).Page == "network")
+    expect(hitAt(shipped.SearchTerms(listOf(["change", "wallpaper"])), 0).Page == "settings")
+}
+
+fn pageFor(path String) String {
+    const page = SettingsPageFor(path) else { return "" }
+    page
+}

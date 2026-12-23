@@ -1,0 +1,573 @@
+package help
+
+import keyfile
+import sinty
+import sinty.collections as col
+import sit.gio as gio
+import std.text
+import texts
+
+/// How the pages of a book are written.
+enum BookKind {
+    Guide
+    Mallard
+}
+
+/// A set of help pages in one folder. Pages are kept once they are read.
+struct Book implements col.Cloner<Book> {
+    Id String
+    Kind BookKind
+    Dir String
+    Title String
+    Description String
+    Icon String
+    Order i32
+    Start String
+    infos Option<col.Vec<MallardInfo>>
+    pages col.Map<Page>
+
+    fn Clone(self) Book {
+        var copy = NewBook(self.Id, self.Kind, self.Dir)
+        copy.Title = text.Copy(self.Title)
+        copy.Description = text.Copy(self.Description)
+        copy.Icon = text.Copy(self.Icon)
+        copy.Order = self.Order
+        copy.Start = text.Copy(self.Start)
+        copy
+    }
+
+    fn isMallard(self) bool {
+        match self.Kind {
+            Guide: false
+            Mallard: true
+        }
+    }
+
+    /// The pages of an application manual.
+    fn MallardPages(&self) col.Vec<MallardInfo> {
+        var found = match replace self.infos with .None {
+            Some(known): known
+            None: readInfos(self.Dir)
+        }
+        const copy = col.CloneVec(found)
+        self.infos = .Some(found)
+        copy
+    }
+
+    fn guideDirs(self) texts.List {
+        var dirs = texts.NewList()
+        dirs.Append(text.Copy(self.Dir))
+        const fallback = gio.BuildFilename3(gio.PathDirname(gio.PathDirname(self.Dir)), "C", self.Id)
+        if fallback != self.Dir && sinty.IsFolder(fallback) { dirs.Append($fallback) }
+        dirs
+    }
+
+    fn PageIds(&self) texts.List {
+        var ids = texts.NewList()
+        if self.isMallard() {
+            const infos = self.MallardPages()
+            infos.Each(fn(index i32, info MallardInfo) void capture(&ids) {
+                discard index
+                ids.Append(text.Copy(info.Id))
+            })
+            return ids
+        }
+        const dirs = self.guideDirs()
+        var at = 0
+        while at < dirs.Len() {
+            const names = sinty.FolderNames(dirs.At(at))
+            var index = 0
+            while index < names.Len() {
+                const name = names.At(index)
+                index += 1
+                if !text.EndsWith(name, ".md") continue
+                const id = cut(name, 0, byteSize(name) - 3)
+                if !ids.Contains(id) { ids.Append($id) }
+            }
+            at += 1
+        }
+        ids
+    }
+
+    /// A page by its name, with or without its suffix and anchor; an empty name is the first page.
+    fn Page(&self, id String) Option<Page> {
+        var key = if id == "" { text.Copy(self.Start) } else { text.Copy(id) }
+        if text.EndsWith(key, ".md") { key = cut(key, 0, byteSize(key) - 3) }
+        if text.EndsWith(key, ".page") { key = cut(key, 0, byteSize(key) - 5) }
+        const anchor = indexFrom(key, "#", 0)
+        if anchor >= 0 { key = cut(key, 0, anchor) }
+        var known Option<Page> = .None
+        discard self.pages.Visit(key, fn(page Page) void capture(&known) { known = .Some(page.Clone()) })
+        if known.IsSome() return known
+        const page = (if self.isMallard() { self.loadManual(key) } else { self.loadGuide(key) }) else { return .None }
+        self.pages.Set(key, page.Clone())
+        .Some(page)
+    }
+
+    fn loadManual(&self, key String) Option<Page> {
+        const infos = self.MallardPages()
+        var found Option<MallardInfo> = .None
+        infos.Each(fn(index i32, info MallardInfo) void capture(key, &found) {
+            discard index
+            if found.IsNone() && text.Equal(info.Id, key) { found = .Some(info.Clone()) }
+        })
+        const info = found else { return .None }
+        LoadMallard(info, infos)
+    }
+
+    fn loadGuide(self, key String) Option<Page> {
+        const dirs = self.guideDirs()
+        var at = 0
+        while at < dirs.Len() {
+            const dir = dirs.At(at)
+            at += 1
+            const source = gio.ReadTextFile(gio.BuildFilename(dir, key + ".md"), 67108864) else { continue }
+            return .Some(ParseMarkdown(source, key, dir))
+        }
+        .None
+    }
+}
+
+fn readInfos(dir String) col.Vec<MallardInfo> {
+    var infos = col.NewVec<MallardInfo>()
+    const names = sinty.FolderNames(dir)
+    var index = 0
+    while index < names.Len() {
+        const name = names.At(index)
+        index += 1
+        if !text.EndsWith(name, ".page") continue
+        const info = ReadMallardInfo(gio.BuildFilename(dir, name)) else { continue }
+        infos.Push($info)
+    }
+    infos
+}
+
+fn NewBook(id String, kind BookKind, dir String) Book {
+    Book {
+        Id = text.Copy(id) Kind = kind Dir = text.Copy(dir) Title = "" Description = "" Icon = "help-browser-symbolic" Order = 100 Start = "index"
+        infos = .None pages = col.NewMap<Page>()
+    }
+}
+
+/// A page found by a search.
+struct Hit {
+    BookId String
+    BookTitle String
+    Page String
+    Title String
+    Snippet String
+    Score i32
+
+    fn Clone(self) Hit {
+        Hit {
+            BookId = text.Copy(self.BookId) BookTitle = text.Copy(self.BookTitle) Page = text.Copy(self.Page) Title = text.Copy(self.Title)
+            Snippet = text.Copy(self.Snippet) Score = self.Score
+        }
+    }
+}
+
+/// The guides and the application manuals installed.
+struct Library {
+    Guides col.Vec<Book>
+    Apps col.Vec<Book>
+
+    fn Has(self, id String) bool { indexOf(self.Guides, id) >= 0 || indexOf(self.Apps, id) >= 0 }
+
+    /// What is known of a book, without its pages.
+    fn Find(self, id String) Option<Book> {
+        var found Option<Book> = .None
+        const guide = indexOf(self.Guides, id)
+        if guide >= 0 {
+            self.Guides.Visit(guide, fn(book Book) void capture(&found) { found = .Some(book.Clone()) })
+            return found
+        }
+        const app = indexOf(self.Apps, id)
+        if app >= 0 { self.Apps.Visit(app, fn(book Book) void capture(&found) { found = .Some(book.Clone()) }) }
+        found
+    }
+
+    /// Reads a page of a book.
+    fn Page(&self, bookId String, page String) Option<Page> {
+        var found Option<Page> = .None
+        const guide = indexOf(self.Guides, bookId)
+        if guide >= 0 {
+            self.Guides.Edit(guide, fn(&book Book) void capture(page, &found) { found = book.Page(page) })
+            return found
+        }
+        const app = indexOf(self.Apps, bookId)
+        if app >= 0 { self.Apps.Edit(app, fn(&book Book) void capture(page, &found) { found = book.Page(page) }) }
+        found
+    }
+
+    fn collect(&self, score fn(String, String, String) i32, word String) col.Vec<Hit> {
+        var hits = col.NewVec<Hit>()
+        collectFrom(&self.Guides, score, word, &hits)
+        collectFrom(&self.Apps, score, word, &hits)
+        hits.Sort(fn(first Hit, second Hit) i32 { second.Score - first.Score })
+        hits
+    }
+
+    /// Finds the pages that hold the words as they were typed.
+    fn Search(&self, query String) col.Vec<Hit> {
+        const wanted = gio.Utf8Casefold(texts.TrimSpace(query))
+        if text.ByteLen(wanted) < 2 return col.NewVec<Hit>()
+        self.collect(fn(title String, description String, content String) i32 capture(wanted) { scorePhrase(title, description, content, wanted) }, wanted)
+    }
+
+    /// Finds the pages that answer a question, by its words that matter.
+    fn SearchTerms(&self, terms texts.List) col.Vec<Hit> {
+        const words = Keywords(terms)
+        if words.Len() == 0 return col.NewVec<Hit>()
+        const first = words.At(0)
+        const hits = self.collect(fn(title String, description String, content String) i32 capture(words) { scoreWords(title, description, content, words) }, first)
+        var kept = col.NewVec<Hit>()
+        var best = -1
+        hits.Each(fn(index i32, hit Hit) void capture(&kept, &best) {
+            if index == 0 { best = hit.Score / 1000 }
+            if hit.Score / 1000 == best { kept.Push(hit.Clone()) }
+        })
+        kept
+    }
+}
+
+fn indexOf(books col.Vec<Book>, id String) i32 {
+    var found = -1
+    books.Each(fn(index i32, book Book) void capture(id, &found) { if found < 0 && text.Equal(book.Id, id) { found = index } })
+    found
+}
+
+fn collectFrom(&books col.Vec<Book>, score fn(String, String, String) i32, word String, &hits col.Vec<Hit>) void {
+    var index = 0
+    while index < books.Len() {
+        books.Edit(index, fn(&book Book) void capture(score, word, &hits) { collectBook(&book, score, word, &hits) })
+        index += 1
+    }
+}
+
+fn collectBook(&book Book, score fn(String, String, String) i32, word String, &hits col.Vec<Hit>) void {
+    const id = text.Copy(book.Id)
+    const title = text.Copy(book.Title)
+    if book.isMallard() {
+        const infos = book.MallardPages()
+        infos.Each(fn(index i32, info MallardInfo) void capture(score, id, title, &hits) {
+            discard index
+            const points = score(info.Title, info.Description, "")
+            if points > 0 { hits.Push(newHit(id, title, info.Id, info.Title, info.Description, points)) }
+        })
+        return
+    }
+    const pages = book.PageIds()
+    var index = 0
+    while index < pages.Len() {
+        const name = pages.At(index)
+        index += 1
+        const page = book.Page(name) else { continue }
+        const content = page.PlainText()
+        const points = score(page.Title, page.Description, content)
+        if points <= 0 continue
+        const lead = text.Copy(page.Description) if page.Description != "" else text.Copy(content)
+        const shown = snippetOf(lead, word)
+        hits.Push(newHit(id, title, name, page.Title, shown, points))
+    }
+}
+
+fn newHit(bookId String, bookTitle String, page String, title String, snippet String, score i32) Hit {
+    Hit {
+        BookId = text.Copy(bookId) BookTitle = text.Copy(bookTitle) Page = text.Copy(page) Title = text.Copy(title) Snippet = text.Copy(snippet)
+        Score = score
+    }
+}
+
+fn isStopWord(word String) bool {
+    isOneOf(word, [
+        "a", "an", "the", "is", "are", "my", "i", "to", "of", "in", "on", "for", "and", "or", "not", "no", "does", "do", "doesn't", "dont",
+        "don't", "can", "cannot", "can't", "how", "what", "why", "with", "it", "won't", "wont", "isn't"
+    ])
+}
+
+fn countRunes(value String) i32 {
+    var count = 0
+    var at u64 = 0
+    while at < text.ByteLen(value) {
+        const rune = texts.RuneAt(value, at)
+        at += rune.Width
+        count += 1
+    }
+    count
+}
+
+/// The first characters of a text.
+fn FirstRunes(value String, count i32) String {
+    var left = count
+    var at u64 = 0
+    while at < text.ByteLen(value) && left > 0 {
+        const rune = texts.RuneAt(value, at)
+        at += rune.Width
+        left -= 1
+    }
+    texts.Slice(value, 0, at)
+}
+
+fn stem(word String) String {
+    const endings = ["ing", "ed", "es", "s"]
+    var index usize = 0
+    while index < len(endings) {
+        const ending = text.Copy(endings[index])
+        if text.EndsWith(word, ending) && countRunes(word) - countRunes(ending) >= 4 return cut(word, 0, byteSize(word) - byteSize(ending))
+        index += 1
+    }
+    text.Copy(word)
+}
+
+fn splitWords(value String) texts.List {
+    var words = texts.NewList()
+    var start u64 = 0
+    var at u64 = 0
+    while at < text.ByteLen(value) {
+        if text.Contains(" \t,.;:!?\"()", texts.Slice(value, at, at + 1)) {
+            words.Append(texts.Slice(value, start, at))
+            start = at + 1
+        }
+        const rune = texts.RuneAt(value, at)
+        at += rune.Width
+    }
+    words.Append(texts.Slice(value, start, text.ByteLen(value)))
+    words
+}
+
+/// The words of a question that tell pages apart, without their endings.
+fn Keywords(terms texts.List) texts.List {
+    var words = texts.NewList()
+    var at = 0
+    while at < terms.Len() {
+        const parts = splitWords(gio.Utf8Casefold(terms.At(at)))
+        at += 1
+        var index = 0
+        while index < parts.Len() {
+            const word = texts.TrimSpace(texts.Replace(parts.At(index), "-", ""))
+            index += 1
+            if countRunes(word) < 2 || isStopWord(word) continue
+            const root = stem(word)
+            if !words.Contains(root) { words.Append($root) }
+        }
+    }
+    words
+}
+
+fn plainFold(value String) String { texts.Replace(gio.Utf8Casefold(value), "-", "") }
+
+fn scoreWords(title String, description String, content String, words texts.List) i32 {
+    const inTitle = plainFold(title)
+    const inDescription = plainFold(description)
+    const inContent = plainFold(content)
+    var total = 0
+    var matched = 0
+    var strong = false
+    var index = 0
+    while index < words.Len() {
+        const word = words.At(index)
+        index += 1
+        var points = 0
+        if startsWord(inTitle, word) {
+            points += 40
+            strong = true
+        }
+        if startsWord(inDescription, word) {
+            points += 15
+            strong = true
+        }
+        if startsWord(inContent, word) { points += 5 }
+        if points > 0 { matched += 1 }
+        total += points
+    }
+    if matched == 0 || matched * 2 < words.Len() || (!strong && matched < words.Len()) return 0
+    const capped = if total > 999 { 999 } else { total }
+    matched * 1000 + capped
+}
+
+fn scorePhrase(title String, description String, content String, wanted String) i32 {
+    var points = 0
+    const name = gio.Utf8Casefold(title)
+    if name == wanted {
+        points = 100
+    } else {
+        if text.StartsWith(name, wanted) {
+            points = 60
+        } else {
+            if startsWord(name, wanted) { points = 40 }
+        }
+    }
+    if startsWord(gio.Utf8Casefold(description), wanted) { points += 15 }
+    if startsWord(gio.Utf8Casefold(content), wanted) { points += 5 }
+    points
+}
+
+/// Whether wanted is found at the start of a word.
+fn startsWord(value String, wanted String) bool {
+    var at i64 = 0
+    while true {
+        at = indexFrom(value, wanted, at)
+        if at < 0 return false
+        if at == 0 return true
+        if !endsWithLetter(value, at) return true
+        at += byteSize(wanted)
+    }
+    false
+}
+
+fn endsWithLetter(value String, end i64) bool {
+    var start = end - 1
+    while start > 0 && byteAt(value, start) >= 128 && byteAt(value, start) < 192 { start -= 1 }
+    const at = u64.From(start) else { return false }
+    const code = u32.From(texts.RuneAt(value, at).Code) else { return false }
+    gio.UnicharIsAlnum(code)
+}
+
+fn snippetOf(value String, wanted String) String {
+    const plain = texts.TrimSpace(value)
+    const at = indexFrom(gio.Utf8Casefold(plain), wanted, 0)
+    if at < 0 || byteSize(plain) < 140 {
+        if byteSize(plain) > 140 return FirstRunes(plain, 140) + "..."
+        return plain
+    }
+    var start = if at > 50 { at - 50 } else { 0 }
+    while start > 0 && byteAt(plain, start) >= 128 && byteAt(plain, start) < 192 { start -= 1 }
+    var part = after(plain, start)
+    if countRunes(part) > 140 { part = FirstRunes(part, 140) + "..." }
+    if start > 0 return "..." + part
+    part
+}
+
+/// The folders data is installed in, the one of the user first.
+fn DataDirs() texts.List {
+    var dirs = texts.NewList()
+    dirs.Append(gio.XdgUserDataDir())
+    const system = gio.XdgSystemDataDirs()
+    system.Each(fn(index i32, dir String) void capture(&dirs) {
+        discard index
+        dirs.Append(text.Copy(dir))
+    })
+    dirs
+}
+
+/// The languages of the user without encodings, ending with C.
+fn Languages() texts.List {
+    var languages = texts.NewList()
+    const names = keyfile.LanguageNames()
+    var index = 0
+    while index < names.Len() {
+        const name = names.At(index)
+        index += 1
+        if !text.Contains(name, ".") && !text.Contains(name, "@") { languages.Append($name) }
+    }
+    if !languages.Contains("C") { languages.Append("C") }
+    languages
+}
+
+fn NewLibrary() Library { Library { Guides = col.NewVec<Book>() Apps = col.NewVec<Book>() } }
+
+/// Finds the books installed on this computer.
+fn ScanLibrary() Library { ScanLibraryIn(DataDirs(), Languages()) }
+
+/// Finds the books in some folders; the languages listed first win.
+fn ScanLibraryIn(dirs texts.List, languages texts.List) Library {
+    var library = NewLibrary()
+    var at = 0
+    while at < languages.Len() {
+        const language = languages.At(at)
+        at += 1
+        var index = 0
+        while index < dirs.Len() {
+            const base = dirs.At(index)
+            index += 1
+            addGuides(&library, gio.BuildFilename4(base, "singularity", "help", language))
+            addApps(&library, gio.BuildFilename3(base, "help", language))
+        }
+    }
+    library.Guides.Sort(fn(first Book, second Book) i32 {
+        if first.Order != second.Order return first.Order - second.Order
+        gio.Utf8Collate(first.Title, second.Title)
+    })
+    library.Apps.Sort(fn(first Book, second Book) i32 { gio.Utf8Collate(first.Title, second.Title) })
+    library
+}
+
+fn addGuides(&library Library, root String) void {
+    const names = sinty.FolderNames(root)
+    var index = 0
+    while index < names.Len() {
+        const id = names.At(index)
+        index += 1
+        const dir = gio.BuildFilename(root, id)
+        if !sinty.IsFolder(dir) || indexOf(library.Guides, id) >= 0 continue
+        if gio.FileTest(gio.BuildFilename(dir, "index.md"), gio.FileTestExists()) { library.Guides.Push(readGuide(id, dir)) }
+    }
+}
+
+fn addApps(&library Library, root String) void {
+    const names = sinty.FolderNames(root)
+    var position = 0
+    while position < names.Len() {
+        const id = names.At(position)
+        position += 1
+        const dir = gio.BuildFilename(root, id)
+        const first = gio.BuildFilename(dir, "index.page")
+        if !sinty.IsFolder(dir) || indexOf(library.Apps, id) >= 0 || !gio.FileTest(first, gio.FileTestExists()) continue
+        var book = NewBook(id, .Mallard, dir)
+        book.Title = text.Copy(id)
+        match ReadMallardInfo(first) {
+            Some(info): { if info.Title != "" { book.Title = text.Copy(info.Title) } }
+            None: {}
+        }
+        book.Icon = appIcon(id)
+        library.Apps.Push($book)
+    }
+}
+
+fn readGuide(id String, dir String) Book {
+    var book = NewBook(id, .Guide, dir)
+    book.Title = text.Copy(id)
+    if readBookFile(&book, gio.BuildFilename(dir, "book.ini")) return book
+    const page = book.Page("index") else { return book }
+    if page.Title != "" { book.Title = text.Copy(page.Title) }
+    book
+}
+
+/// Reads the title, the icon and the order of a guide; false when the file is missing or says something wrong.
+fn readBookFile(&book Book, file String) bool {
+    const described = keyfile.Open(file, keyfile.NoFlags()) else { return false }
+    const title = described.LocaleString("Book", "Title") else { return false }
+    book.Title = title
+    if described.HasKey("Book", "Description") {
+        const description = described.LocaleString("Book", "Description") else { return false }
+        book.Description = description
+    }
+    if described.HasKey("Book", "Icon") {
+        const icon = described.String("Book", "Icon") else { return false }
+        book.Icon = icon
+    }
+    if described.HasKey("Book", "Order") {
+        const order = described.Integer("Book", "Order") else { return false }
+        book.Order = order
+    }
+    true
+}
+
+fn appIcon(id String) String {
+    const names = [text.Copy(id), "org.gnome." + asciiUp(cut(id, 0, 1)) + after(id, 1)]
+    var index usize = 0
+    while index < len(names) {
+        const icon = desktopIcon(names[index] + ".desktop")
+        if icon != "" return icon
+        index += 1
+    }
+    "help-browser-symbolic"
+}
+
+fn desktopIcon(id String) String {
+    const info = gio.NewDesktopAppInfo(id) else { return "" }
+    const found = info.GetIcon() else { return "" }
+    var icon = found
+    const name = gio.IconToString(&icon) else { return "" }
+    name
+}

@@ -1,0 +1,77 @@
+package main
+
+import help
+import sinty
+import sinty.collections as col
+import std.text
+import texts
+
+struct searchState {
+    library Option<help.Library>
+    hits col.Map<help.Hit>
+}
+
+@threadlocal
+var searched searchState = searchState { library = .None hits = col.NewMap<help.Hit>() }
+
+fn foundPages(terms texts.List) texts.List {
+    searched.Edit(fn(&state searchState) texts.List capture(terms) {
+        var library = match replace state.library with .None {
+            Some(known): known
+            None: help.ScanLibrary()
+        }
+        const hits = library.SearchTerms(terms)
+        state.library = .Some(library)
+        var ids = texts.NewList()
+        hits.Each(fn(index i32, hit help.Hit) void capture(&state, &ids) {
+            discard index
+            const id = "help:" + hit.BookId + "/" + hit.Page
+            if ids.Len() >= 8 || ids.Contains(id) return
+            state.hits.Set(id, hit.Clone())
+            ids.Append($id)
+        })
+        ids
+    })
+}
+
+fn hitFor(id String) Option<help.Hit> {
+    searched.Edit(fn(&state searchState) Option<help.Hit> capture(id) {
+        var found Option<help.Hit> = .None
+        discard state.hits.Visit(id, fn(hit help.Hit) void capture(&found) { found = .Some(hit.Clone()) })
+        found
+    })
+}
+
+/// Answers one call of the desktop search.
+fn AnswerSearch(host sinty.AppHost, call sinty.SearchCall) void {
+    const method = text.Copy(call.Method)
+    if method == "GetInitialResultSet" || method == "GetSubsearchResultSet" {
+        sinty.ReplySearchResults(call, foundPages(call.Terms))
+        return
+    }
+    if method == "GetResultMetas" {
+        replyMetas(call)
+        return
+    }
+    if method == "ActivateResult" { ShowUri(host, call.Id) }
+    if method == "LaunchSearch" { ShowSearch(host, texts.Join(call.Terms, " ")) }
+    sinty.ReplySearchDone(call)
+}
+
+fn replyMetas(call sinty.SearchCall) void {
+    var metas = sinty.NewSearchMetas()
+    var index = 0
+    while index < call.Ids.Len() {
+        const id = call.Ids.At(index)
+        index += 1
+        const hit = hitFor(id) else { continue }
+        metas.Add(sinty.SearchMeta {
+            Id = id
+            Name = if hit.Title != "" { text.Copy(hit.Title) } else { text.Copy(hit.BookTitle) }
+            Description = if hit.Snippet != "" { hit.BookTitle + ": " + hit.Snippet } else { text.Copy(hit.BookTitle) }
+            Icon = "dev.sinty.help"
+            Score = f64.From(hit.Score)
+        })
+    }
+    sinty.ReplySearchMetas(call, &metas)
+}

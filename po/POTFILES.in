@@ -1,5 +1,5 @@
-src/app.vala
-src/window.vala
-src/mallard.vala
-src/library.vala
-src/search.vala
+singularity-help/src/app.fn
+singularity-help/src/window.fn
+help/src/mallard.fn
+help/src/library.fn
+singularity-help/src/search.fn

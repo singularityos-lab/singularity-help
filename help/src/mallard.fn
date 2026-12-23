@@ -1,0 +1,340 @@
+package help
+
+import sinty.collections as col
+import sinty.i18n
+import sinty.xmldoc
+import sit.gio as gio
+import std.text
+import texts
+
+/// What a page of an application manual says about itself.
+struct MallardInfo implements col.Cloner<MallardInfo> {
+    Id String
+    Path String
+    Title String
+    Description String
+    Type String
+    Guides texts.List
+    Sort String
+
+    fn Clone(self) MallardInfo {
+        MallardInfo {
+            Id = text.Copy(self.Id) Path = text.Copy(self.Path) Title = text.Copy(self.Title) Description = text.Copy(self.Description)
+            Type = text.Copy(self.Type) Guides = self.Guides.Copy() Sort = text.Copy(self.Sort)
+        }
+    }
+
+    fn sortKey(self) String { if self.Sort != "" { text.Copy(self.Sort) } else { text.Copy(self.Title) } }
+}
+
+fn eachChild(node xmldoc.Node, visit fn(xmldoc.Node) void) void {
+    var child = node.Children()
+    while !child.IsNull() {
+        visit(child)
+        child = child.Next()
+    }
+}
+
+fn childNamed(node xmldoc.Node, name String) xmldoc.Node {
+    var child = node.Children()
+    while !child.IsNull() {
+        if child.IsElementNamed(name) return child
+        child = child.Next()
+    }
+    child
+}
+
+fn isTextNode(node xmldoc.Node) bool { node.Kind() == xmldoc.TextNode() || node.Kind() == xmldoc.CDataNode() }
+
+fn collectText(node xmldoc.Node) String {
+    var found = ""
+    eachChild(node, fn(child xmldoc.Node) void capture(&found) {
+        if isTextNode(child) {
+            found = found + child.Content()
+            return
+        }
+        if child.IsElement() && !child.Named("media") { found = found + collectText(child) }
+    })
+    found
+}
+
+fn textOf(node xmldoc.Node) String {
+    if node.IsNull() return ""
+    squash(collectText(node))
+}
+
+/// Turns every run of white space into one space and drops it at both ends.
+fn squash(value String) String {
+    var out = text.NewBuilder()
+    var space = false
+    var wrote = false
+    var at u64 = 0
+    while at < text.ByteLen(value) {
+        const rune = texts.RuneAt(value, at)
+        const next = at + rune.Width
+        const code = u32.From(rune.Code) else { 65533 }
+        if gio.UnicharIsspace(code) {
+            space = true
+            at = next
+            continue
+        }
+        if space && wrote { write(&out, " ") }
+        space = false
+        write(&out, texts.Slice(value, at, next))
+        wrote = true
+        at = next
+    }
+    built(&out)
+}
+
+fn readDocument(file String) Option<xmldoc.Document> {
+    const source = gio.ReadTextFile(file, 67108864) else { return .None }
+    xmldoc.Read(source, xmldoc.NoNet() + xmldoc.NoError() + xmldoc.NoWarning())
+}
+
+/// Reads the title, the description and the guides of a Mallard page.
+fn ReadMallardInfo(file String) Option<MallardInfo> {
+    const document = readDocument(file) else { return .None }
+    const root = document.Root()
+    if root.IsNull() || !root.Named("page") return .None
+    const id = root.Prop("id") else { texts.Replace(gio.PathBasename(file), ".page", "") }
+    const kind = root.Prop("type") else { "topic" }
+    var info = MallardInfo {
+        Id = text.Copy(id) Path = text.Copy(file) Title = "" Description = "" Type = text.Copy(kind) Guides = texts.NewList() Sort = ""
+    }
+    const about = childNamed(root, "info")
+    if !about.IsNull() {
+        eachChild(about, fn(child xmldoc.Node) void capture(&info) {
+            if !child.IsElement() return
+            const type = child.Prop("type") else { "" }
+            if child.Named("link") && type == "guide" {
+                const target = child.Prop("xref") else { return }
+                info.Guides.Append($target)
+                return
+            }
+            if child.Named("desc") { info.Description = textOf(child) }
+            if child.Named("title") && type == "sort" { info.Sort = textOf(child) }
+        })
+    }
+    info.Title = textOf(childNamed(root, "title"))
+    .Some(info)
+}
+
+fn inlineOf(node xmldoc.Node) String {
+    var markup = ""
+    eachChild(node, fn(child xmldoc.Node) void capture(&markup) { markup = markup + rendered(child) })
+    squash(markup)
+}
+
+fn isOneOf(name String, names [String]) bool {
+    var index usize = 0
+    while index < len(names) {
+        if text.Equal(names[index], name) return true
+        index += 1
+    }
+    false
+}
+
+fn rendered(node xmldoc.Node) String {
+    if isTextNode(node) return escape(node.Content())
+    if !node.IsElement() return ""
+    const inner = inlineOf(node)
+    const name = node.Name()
+    if name == "em" return "<i>" + inner + "</i>"
+    if name == "guiseq" || name == "keyseq" return sequence(node, name)
+    if name == "key" return "<span font_family=\"monospace\" weight=\"bold\">" + inner + "</span>"
+    if isOneOf(name, ["gui", "app", "cmd"]) return "<b>" + inner + "</b>"
+    if isOneOf(name, ["code", "file", "input", "output", "var", "sys"]) return "<tt>" + inner + "</tt>"
+    if name == "link" return linkMarkup(node, inner)
+    if name == "media" return ""
+    inner
+}
+
+fn sequence(node xmldoc.Node, name String) String {
+    var separator = "+"
+    if name == "guiseq" { separator = " ▸ " }
+    if name == "keyseq" {
+        const type = node.Prop("type") else { "" }
+        if type == "sequence" { separator = " " }
+    }
+    var parts = texts.NewList()
+    eachChild(node, fn(child xmldoc.Node) void capture(&parts) {
+        if child.IsElement() {
+            parts.Append(squash(rendered(child)))
+            return
+        }
+        if child.Kind() != xmldoc.TextNode() return
+        const content = texts.TrimSpace(child.Content())
+        if content != "" && content != "+" { parts.Append(escape(content)) }
+    })
+    texts.Join(parts, separator)
+}
+
+fn linkMarkup(node xmldoc.Node, inner String) String {
+    const reference = node.Prop("xref") else { "" }
+    const address = node.Prop("href")
+    var target = "page:" + reference
+    var label = text.Copy(reference)
+    match address {
+        Some(found): {
+            target = text.Copy(found)
+            if node.Prop("xref").IsNone() { label = text.Copy(found) }
+        }
+        None: {}
+    }
+    const shown = if texts.TrimSpace(inner) != "" { text.Copy(inner) } else { escape(label) }
+    "<a href=\"" + escape(target) + "\">" + shown + "</a>"
+}
+
+fn itemsOf(node xmldoc.Node) texts.List {
+    var items = texts.NewList()
+    eachChild(node, fn(item xmldoc.Node) void capture(&items) {
+        if !item.IsElementNamed("item") return
+        var words = ""
+        eachChild(item, fn(part xmldoc.Node) void capture(&words) {
+            if !part.IsElement() return
+            const markup = inlineOf(part)
+            if texts.TrimSpace(markup) == "" return
+            const title = part.Named("title")
+            const separator = if title { "\n" } else { " " }
+            const shown = if title { "<b>" + markup + "</b>" } else { text.Copy(markup) }
+            if words != "" { words = words + separator }
+            words = words + shown
+        })
+        if words != "" { items.Append($words) }
+    })
+    items
+}
+
+fn noteOf(node xmldoc.Node) Block {
+    var parts = texts.NewList()
+    eachChild(node, fn(part xmldoc.Node) void capture(&parts) {
+        if !part.IsElement() return
+        const markup = inlineOf(part)
+        if texts.TrimSpace(markup) != "" { parts.Append($markup) }
+    })
+    const style = node.Prop("style") else { "" }
+    const strong = text.Contains(style, "warning") || text.Contains(style, "important")
+    NewBlock(if strong { .Warning } else { .Note }, texts.Join(parts, "\n\n"))
+}
+
+/// The page being read, the pages of its book and the section it is in.
+struct mallardReader {
+    page Page
+    book col.Vec<MallardInfo>
+
+    fn readBlocks(&self, node xmldoc.Node, section Option<String>) void {
+        var child = node.Children()
+        while !child.IsNull() {
+            if child.IsElement() { self.readBlock(node, child, section) }
+            child = child.Next()
+        }
+    }
+
+    fn readBlock(&self, parent xmldoc.Node, node xmldoc.Node, section Option<String>) void {
+        const name = node.Name()
+        if name == "p" {
+            const markup = inlineOf(node)
+            if texts.TrimSpace(markup) != "" { self.page.Blocks.Push(NewBlock(.Paragraph, markup)) }
+            return
+        }
+        if name == "title" {
+            if parent.Named("section") { self.page.Blocks.Push(newHeading(2, inlineOf(node))) }
+            return
+        }
+        if name == "section" {
+            self.readBlocks(node, node.Prop("id"))
+            return
+        }
+        if isOneOf(name, ["list", "steps", "terms"]) {
+            var block = NewBlock(if name == "steps" { .Steps } else { .Bullets }, "")
+            block.Items = itemsOf(node)
+            if block.Items.Len() > 0 { self.page.Blocks.Push($block) }
+            return
+        }
+        if name == "note" {
+            self.page.Blocks.Push(noteOf(node))
+            return
+        }
+        if name == "code" || name == "screen" {
+            self.page.Blocks.Push(NewBlock(.Code, escape(texts.TrimSpace(collectText(node)))))
+            return
+        }
+        if name == "media" {
+            self.readMedia(node)
+            return
+        }
+        if name == "links" {
+            const type = node.Prop("type") else { "" }
+            if type == "topic" { self.addTopics(section) }
+            if type == "seealso" { self.addSeeAlso() }
+            return
+        }
+        if isOneOf(name, ["table", "div", "synopsis"]) { self.readBlocks(node, section) }
+    }
+
+    fn readMedia(&self, node xmldoc.Node) void {
+        const source = node.Prop("src") else { return }
+        const type = node.Prop("type") else { "" }
+        if type != "image" return
+        var image = NewBlock(.Image, source)
+        image.Items.Append("")
+        self.page.Blocks.Push($image)
+    }
+
+    fn addTopics(&self, section Option<String>) void {
+        const wanted = match section {
+            Some(id): self.page.Id + "#" + id
+            None: text.Copy(self.page.Id)
+        }
+        var found = col.NewVec<MallardInfo>()
+        self.book.Each(fn(index i32, info MallardInfo) void capture(wanted, &found) {
+            discard index
+            if info.Guides.Contains(wanted) { found.Push(info.Clone()) }
+        })
+        found.Sort(fn(first MallardInfo, second MallardInfo) i32 { gio.Utf8Collate(first.sortKey(), second.sortKey()) })
+        var block = NewBlock(.Links, "")
+        found.Each(fn(index i32, info MallardInfo) void capture(&block) {
+            discard index
+            block.Links.Push(NewLink(info.Title, info.Description, "page:" + info.Id))
+        })
+        if !block.Links.IsEmpty() { self.page.Blocks.Push($block) }
+    }
+
+    fn addSeeAlso(&self) void {
+        const id = text.Copy(self.page.Id)
+        var block = NewBlock(.Links, "")
+        self.book.Each(fn(index i32, info MallardInfo) void capture(id, &block) {
+            discard index
+            var at = 0
+            while at < info.Guides.Len() {
+                if info.Guides.At(at) == id { block.Links.Push(NewLink(info.Title, info.Description, "page:" + info.Id)) }
+                at += 1
+            }
+        })
+        if block.Links.IsEmpty() return
+        self.page.Blocks.Push(newHeading(2, i18n.Tr("See Also")))
+        self.page.Blocks.Push($block)
+    }
+}
+
+/// Reads a Mallard page; book lists the pages it may lead to.
+fn LoadMallard(info MallardInfo, book col.Vec<MallardInfo>) Option<Page> {
+    const document = readDocument(info.Path) else { return .None }
+    var page = NewPage()
+    page.Id = text.Copy(info.Id)
+    page.Title = text.Copy(info.Title)
+    page.Description = text.Copy(info.Description)
+    page.BaseDir = gio.PathDirname(info.Path)
+    var reader = mallardReader { page = page book = col.CloneVec(book) }
+    reader.readBlocks(document.Root(), .None)
+    if info.Type == "guide" {
+        var linked = false
+        reader.page.Blocks.Each(fn(index i32, block Block) void capture(&linked) {
+            discard index
+            if SameKind(block.Kind, .Links) { linked = true }
+        })
+        if !linked { reader.addTopics(.None) }
+    }
+    .Some(reader.page.Clone())
+}
