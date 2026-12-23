@@ -1,7 +1,6 @@
 package help
 
 import sinty.collections as col
-import sinty.i18n
 import sinty.xmldoc
 import sit.gio as gio
 import std.text
@@ -313,7 +312,7 @@ struct mallardReader {
             }
         })
         if block.Links.IsEmpty() return
-        self.page.Blocks.Push(newHeading(2, i18n.Tr("See Also")))
+        self.page.Blocks.Push(newHeading(2, Tr("See Also")))
         self.page.Blocks.Push($block)
     }
 }

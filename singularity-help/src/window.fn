@@ -234,28 +234,28 @@ struct HelpWindow {
     fn showMissing(self) void {
         const target = self.handle()
         self.showMessage(
-            i18n.Tr("Page Not Found"),
-            i18n.Tr("This help topic is not installed."),
+            help.Tr("Page Not Found"),
+            help.Tr("This help topic is not installed."),
             "dialog-warning",
-            i18n.Tr("Go to Start"),
+            help.Tr("Go to Start"),
             fn() void capture($target) { target.goHome() }
         )
     }
 
     fn showEmpty(self) void {
         self.clear()
-        const page = sinty.NewWelcomePage("dev.sinty.help", i18n.Tr("No Help Installed"), i18n.Tr("No guides installed."))
+        const page = sinty.NewWelcomePage("dev.sinty.help", help.Tr("No Help Installed"), help.Tr("No guides installed."))
         page.SetSection(true)
         page.SetEmbedded(true)
         page.Root.SetVexpand(true)
         if self.hasRow("man:") {
             const target = self.handle()
-            page.AddAction("text-x-script", i18n.Tr("Command Manuals"), i18n.Tr("The manual of every command-line program"), fn() void capture($target) {
+            page.AddAction("text-x-script", help.Tr("Command Manuals"), help.Tr("The manual of every command-line program"), fn() void capture($target) {
                 target.navigate(NewLocation("man:", "", ""))
             })
         }
         const search = self.search
-        page.AddAction("system-search", i18n.Tr("Search Help"), i18n.Tr("Look for a topic or a command"), fn() void capture(search) {
+        page.AddAction("system-search", help.Tr("Search Help"), help.Tr("Look for a topic or a command"), fn() void capture(search) {
             search.GrabFocusEntry()
         })
         self.column.Append(page.Root)
@@ -460,7 +460,7 @@ struct HelpWindow {
         })
         if hits.IsEmpty() { self.showNoResults() }
         if !hits.IsEmpty() {
-            const title = i18n.Fill1(i18n.Tr("Results for \"%s\""), texts.TrimSpace(query))
+            const title = i18n.Fill1(help.Tr("Results for \"%s\""), texts.TrimSpace(query))
             self.column.Append(self.label(gio.MarkupEscapeText(title), "help-title"))
             var block = help.NewBlock(.Links, "")
             hits.Each(fn(index i32, hit help.Hit) void capture(&block) {
@@ -475,9 +475,9 @@ struct HelpWindow {
     }
 
     fn showNoResults(self) void {
-        const status = sinty.NewStatusPage("system-search", i18n.Tr("No Help Pages Found"), i18n.Tr("No results. Search the command manuals instead."))
+        const status = sinty.NewStatusPage("system-search", help.Tr("No Help Pages Found"), help.Tr("No results. Search the command manuals instead."))
         const target = self.handle()
-        const clear = pillButton(i18n.Tr("Clear Search"), fn() void capture($target) {
+        const clear = pillButton(help.Tr("Clear Search"), fn() void capture($target) {
             target.search.Clear()
             if target.position() > 0 { target.go(-1) }
         })
@@ -496,7 +496,7 @@ struct HelpWindow {
             var current = -1
             editWindow(target.key, fn(&record windowRecord) void capture(&current) { current = record.serial })
             if serial != current || found.Len() == 0 return
-            target.column.Append(target.label(i18n.Tr("Command Manuals"), "help-h2"))
+            target.column.Append(target.label(help.Tr("Command Manuals"), "help-h2"))
             var block = help.NewBlock(.Links, "")
             var index = 0
             while index < found.Len() {
@@ -510,8 +510,8 @@ struct HelpWindow {
     fn showManual(self, what String) void {
         self.clear()
         if what == "" {
-            self.column.Append(self.label(i18n.Tr("Command Manuals"), "help-title"))
-            self.column.Append(self.label(i18n.Tr("Search by command or task, for example \"copy files\" or \"ls\"."), "help-lead"))
+            self.column.Append(self.label(help.Tr("Command Manuals"), "help-title"))
+            self.column.Append(self.label(help.Tr("Search by command or task, for example \"copy files\" or \"ls\"."), "help-lead"))
             return
         }
         var name = text.Copy(what)
@@ -539,10 +539,10 @@ struct HelpWindow {
     fn showNoManual(self, name String) void {
         const target = self.handle()
         self.showMessage(
-            i18n.Tr("No Manual"),
-            i18n.Fill1(i18n.Tr("There is no manual for \"%s\"."), name),
+            help.Tr("No Manual"),
+            i18n.Fill1(help.Tr("There is no manual for \"%s\"."), name),
             "dialog-warning",
-            i18n.Tr("All Command Manuals"),
+            help.Tr("All Command Manuals"),
             fn() void capture($target) { target.navigate(NewLocation("man:", "", "")) }
         )
     }
@@ -677,7 +677,7 @@ fn openSettings(page String) void {
 
 /// Builds a window of Help on its first page.
 fn NewHelpWindow(host sinty.AppHost) HelpWindow {
-    const app = host.NewWindow(i18n.Tr("Help"), 1060, 760)
+    const app = host.NewWindow(help.Tr("Help"), 1060, 760)
     const key = windowKey(app.Window)
     windows.Edit(fn(&all col.Map<windowRecord>) void capture(key) {
         all.Set(key, windowRecord {
@@ -691,9 +691,9 @@ fn NewHelpWindow(host sinty.AppHost) HelpWindow {
     const goingBack = text.Copy(key)
     const goingOn = text.Copy(key)
     const typing = text.Copy(key)
-    const back = app.AddBubbleIcon("go-previous-symbolic", i18n.Tr("Back"), fn() void capture($goingBack) { step(goingBack, -1) })
-    const forward = app.AddBubbleIcon("go-next-symbolic", i18n.Tr("Forward"), fn() void capture($goingOn) { step(goingOn, 1) })
-    const search = app.AddBubbleSearch(i18n.Tr("Search Help"), fn(value String) void capture($typing) { typed(typing, value) })
+    const back = app.AddBubbleIcon("go-previous-symbolic", help.Tr("Back"), fn() void capture($goingBack) { step(goingBack, -1) })
+    const forward = app.AddBubbleIcon("go-next-symbolic", help.Tr("Forward"), fn() void capture($goingOn) { step(goingOn, 1) })
+    const search = app.AddBubbleSearch(help.Tr("Search Help"), fn(value String) void capture($typing) { typed(typing, value) })
     const scroll = sit.NewScrolledWindow()
     scroll.SetPolicy(.Never, .Automatic)
     scroll.AddCssClass("help-view")
@@ -776,11 +776,11 @@ fn buildSidebar(window HelpWindow) void {
         guides = col.CloneVec<help.Book>(record.library.Guides)
         apps = col.CloneVec<help.Book>(record.library.Apps)
     })
-    addBooks(window, i18n.Tr("Guides"), guides)
-    addBooks(window, i18n.Tr("Apps"), apps)
+    addBooks(window, help.Tr("Guides"), guides)
+    addBooks(window, help.Tr("Apps"), apps)
     if gio.FindProgramInPath("man") == "" return
-    window.sidebar.Content.Append(sinty.NewSidebarSectionLabel(i18n.Tr("Reference")))
-    addRow(window, "man:", sinty.NewSidebarRow("utilities-terminal-symbolic", i18n.Tr("Command Manuals")))
+    window.sidebar.Content.Append(sinty.NewSidebarSectionLabel(help.Tr("Reference")))
+    addRow(window, "man:", sinty.NewSidebarRow("utilities-terminal-symbolic", help.Tr("Command Manuals")))
 }
 
 fn addBooks(window HelpWindow, title String, books col.Vec<help.Book>) void {
