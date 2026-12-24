@@ -13,6 +13,10 @@ Press <kbd>Super</kbd>+<kbd>W</kbd> to see all workspaces. From the overview you
 - drag a window onto another workspace to move it;
 - click the last, empty workspace to create a new one.
 
+## Move a window without the overview
+
+Press <kbd>Super</kbd>+<kbd>Shift</kbd>+<kbd>Left</kbd> or <kbd>Right</kbd> to take the window you are using to the workspace beside. The desktop follows it.
+
 ## Touchpad gestures
 
 Swipe with several fingers on the touchpad:

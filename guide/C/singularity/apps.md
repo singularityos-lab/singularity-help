@@ -6,7 +6,7 @@ description: Find and install new apps with Store.
 1. Open **Store** from the launcher or the dock.
 2. Browse the featured apps and categories, or search for an app by name.
 3. Open an app to see its screenshots, rating and the permissions it asks for.
-4. Click **Get** to install it.
+4. Click **Install**.
 
 Installed apps appear in the launcher right away. Updates are listed under **Updates** in Store.
 
