@@ -197,6 +197,7 @@ struct HelpWindow {
         while true {
             const child = self.column.GetFirstChild() else { break }
             self.column.Remove(child)
+            sit.ReleaseWidget(child)
         }
         self.scroll.GetVadjustment().SetValue(0.0)
         editWindow(self.key, fn(&record windowRecord) void { record.serial += 1 })
