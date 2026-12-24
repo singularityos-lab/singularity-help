@@ -697,7 +697,6 @@ fn NewHelpWindow(host sinty.AppHost) HelpWindow {
     const search = app.AddBubbleSearch(help.Tr("Search Help"), fn(value String) void capture($typing) { typed(typing, value) })
     const scroll = sit.NewScrolledWindow()
     scroll.SetPolicy(.Never, .Automatic)
-    scroll.AddCssClass("help-view")
     const column = sit.NewBox(.Vertical, 14)
     column.AddCssClass("help-page")
     scroll.SetChild(sinty.NewClamp(column, 680))

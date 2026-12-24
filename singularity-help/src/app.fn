@@ -138,8 +138,7 @@ fn helpMenu() sit.Menu {
 }
 
 fn helpCss() String {
-    ".help-view {\n    background-color: @view_bg_color;\n}\n" +
-        ".help-page {\n    margin: 64px 32px 48px 32px;\n}\n" +
+    ".help-page {\n    margin: 64px 32px 48px 32px;\n}\n" +
         ".help-title {\n    font-size: 30px;\n    font-weight: 800;\n    margin-bottom: 2px;\n}\n" +
         ".help-lead {\n    font-size: 16px;\n    opacity: 0.7;\n    margin-bottom: 8px;\n}\n" +
         ".help-h2 {\n    font-size: 20px;\n    font-weight: 700;\n    margin-top: 14px;\n}\n" +
