@@ -42,6 +42,7 @@ if get_option('legacy_vala')
   test('help', help_test, env: ['HELP_FIXTURES=' + meson.current_source_dir() / 'help' / 'tests' / 'fixtures', 'HELP_GUIDE=' + meson.current_source_dir() / 'guide'])
 elif foundation_binary == ''
   foundationc = find_program('foundationc')
+  run_command('foundation', 'package', 'prepare', meson.current_source_dir() / 'singularity-help', check: true)
   custom_target('singularity-help',
     output: 'singularity-help',
     command: [foundationc, 'build', meson.current_source_dir() / 'singularity-help', '-o', '@OUTPUT@'],
