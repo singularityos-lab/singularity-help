@@ -1,5 +1,5 @@
 ---
-title: Singularity Desktop
+title: Sinty Desktop
 description: Everything you need to find your way around the desktop.
 ---
 
