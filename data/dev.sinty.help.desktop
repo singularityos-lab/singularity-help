@@ -1,6 +1,10 @@
 [Desktop Entry]
 Name=Help
+Name[es]=Ayuda
+Name[it]=Aiuto
 Comment=Guides for the desktop and apps, and command manuals
+Comment[es]=Guías del escritorio y las aplicaciones, y manuales de comandos
+Comment[it]=Guide del desktop e delle app, e manuali dei comandi
 Exec=singularity-help %U
 Icon=dev.sinty.help
 Terminal=false
@@ -8,13 +12,19 @@ Type=Application
 Categories=Utility;Documentation;
 MimeType=x-scheme-handler/help;x-scheme-handler/man;
 Keywords=help;guide;manual;documentation;how;
+Keywords[es]=ayuda;guía;manual;documentación;cómo;
+Keywords[it]=aiuto;guida;manuale;documentazione;come;
 StartupWMClass=dev.sinty.help
 Actions=getting-started;shortcuts;
 
 [Desktop Action getting-started]
 Name=Getting Started
+Name[es]=Primeros pasos
+Name[it]=Primi passi
 Exec=singularity-help help:singularity/getting-started
 
 [Desktop Action shortcuts]
 Name=Keyboard Shortcuts
+Name[es]=Atajos de teclado
+Name[it]=Scorciatoie da tastiera
 Exec=singularity-help help:singularity/shortcuts

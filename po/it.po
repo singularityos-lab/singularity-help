@@ -1,0 +1,112 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: singularity-help\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgid "All Command Manuals"
+msgstr "Tutti i manuali dei comandi"
+
+msgid "Apps"
+msgstr "App"
+
+msgid "Back"
+msgstr "Indietro"
+
+msgid "Clear Search"
+msgstr "Cancella ricerca"
+
+msgid "Close Window"
+msgstr "Chiudi finestra"
+
+msgid "Command Manuals"
+msgstr "Manuali dei comandi"
+
+msgid "Edit"
+msgstr "Modifica"
+
+msgid "File"
+msgstr "File"
+
+msgid "Find"
+msgstr "Trova"
+
+msgid "Forward"
+msgstr "Avanti"
+
+msgid "Go"
+msgstr "Vai"
+
+msgid "Go to Start"
+msgstr "Vai all'inizio"
+
+msgid "Guides"
+msgstr "Guide"
+
+msgid "Help"
+msgstr "Aiuto"
+
+msgid "Home"
+msgstr "Home"
+
+msgid "Look for a topic or a command"
+msgstr "Cerca un argomento o un comando"
+
+msgid "No Help Installed"
+msgstr "Nessun aiuto installato"
+
+msgid "No Help Pages Found"
+msgstr "Nessuna pagina trovata"
+
+msgid "No Manual"
+msgstr "Nessun manuale"
+
+msgid "No guides installed."
+msgstr "Nessuna guida installata."
+
+msgid "No results. Search the command manuals instead."
+msgstr "Nessun risultato. Cerca nei manuali dei comandi."
+
+msgid "Page Not Found"
+msgstr "Pagina non trovata"
+
+msgid "Quit"
+msgstr "Esci"
+
+msgid "Reference"
+msgstr "Riferimento"
+
+#, c-format
+msgid "Results for \"%s\""
+msgstr "Risultati per \"%s\""
+
+msgid "Search Help"
+msgstr "Cerca nell'aiuto"
+
+msgid "Search by command or task, for example \"copy files\" or \"ls\"."
+msgstr "Cerca per comando o per attività, per esempio \"copy files\" o \"ls\"."
+
+msgid "See Also"
+msgstr "Vedi anche"
+
+msgid "Settings"
+msgstr "Impostazioni"
+
+msgid "Show Sidebar"
+msgstr "Mostra barra laterale"
+
+msgid "The manual of every command-line program"
+msgstr "Il manuale di ogni programma da riga di comando"
+
+#, c-format
+msgid "There is no manual for \"%s\"."
+msgstr "Non c'è un manuale per \"%s\"."
+
+msgid "This help topic is not installed."
+msgstr "Questo argomento non è installato."
+
+msgid "View"
+msgstr "Visualizza"
